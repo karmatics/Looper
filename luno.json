@@ -1,0 +1,49 @@
+{
+  "name": "Looper",
+  "version": "2.1.0",
+  "description": "Looper — Scriptable Video Loop Studio, Anchored Segment Popovers, Drag-to-Script Queue, IndexedDB Auto-Save & Reusable Engine",
+  "type": "luno-web-app",
+  "mainClass": "Looper",
+  "entrypoint": {
+    "file": "Looper.js",
+    "class": "Looper",
+    "method": "run"
+  },
+  "main": [
+    "js/VideoSegment.js",
+    "js/SegmentManager.js",
+    "js/LoopScriptEngine.js",
+    "js/LooperStore.js",
+    "js/VideoController.js",
+    "js/TimelineUI.js",
+    "js/LooperKeystrokeHandler.js",
+    "js/VideoLooper.js",
+    "LooperDocs.js",
+    "Looper.js"
+  ],
+  "library": [
+    "DomBasics.js",
+    "UITools.js"
+  ],
+  "styles": [
+    "looper.css"
+  ],
+  "visibilitySets": {
+    "lean": [
+      "Looper/luno.json",
+      "Looper/Looper.js",
+      "Looper/looper.css",
+      "Looper/LooperDocs.js"
+    ],
+    "engine": [
+      "Looper/js/VideoSegment.js",
+      "Looper/js/SegmentManager.js",
+      "Looper/js/LoopScriptEngine.js",
+      "Looper/js/LooperStore.js",
+      "Looper/js/VideoController.js",
+      "Looper/js/TimelineUI.js",
+      "Looper/js/LooperKeystrokeHandler.js",
+      "Looper/js/VideoLooper.js"
+    ]
+  }
+}
