@@ -217,6 +217,11 @@ class VideoAdapter {
       this._nativeHandler = null;
     }
   }
+
+  get seeking() {
+      if (this.isNative) return Boolean(this.source.seeking);
+      return false;
+    }
 }
 
 class VideoController {
@@ -277,99 +282,119 @@ class VideoController {
   }
 
   handleLoop(callback) {
-    if (!this.currentVideo) {
-      if (typeof callback === 'function') callback();
-      return;
-    }
-
-    const currentTime = this.currentVideo.currentTime;
-
-    // 1. If a custom LoopScriptEngine sequence is running, let it drive playback
-    if (this.app?.script && this.app.script.isRunning) {
-      this.app.script.tick(currentTime);
-      if (typeof callback === 'function') callback();
-      return;
-    }
-
-    const segments = this.app?.segments?.segments || [];
-
-    // Notify accompanying HTML cue when playhead enters a named loop (even if loop-pause is ON)
-    const activeIndex = segments.findIndex((s) => s.contains(currentTime));
-    const activeSeg = activeIndex !== -1 ? segments[activeIndex] : null;
-    if (activeSeg && activeSeg.id !== this._lastCueSegmentId) {
-      this._lastCueSegmentId = activeSeg.id;
-      if (this.app && typeof this.app._emitCueForSegment === 'function') {
-        this.app._emitCueForSegment(activeSeg, { source: 'playhead' });
+      if (!this.currentVideo) {
+        if (typeof callback === 'function') callback();
+        return;
       }
-    } else if (!activeSeg && this._lastCueSegmentId && this.isLoopPaused) {
-      this._lastCueSegmentId = null;
-      if (this.app && typeof this.app._emitCueForSegment === 'function') {
-        this.app._emitCueForSegment(null, { source: 'playhead' });
+
+      if (this.currentVideo.seeking) {
+        if (typeof callback === 'function') callback();
+        return;
       }
-    }
 
-    if (this.isLoopPaused || segments.length === 0) {
-      if (typeof callback === 'function') callback();
-      return;
-    }
+      const currentTime = this.currentVideo.currentTime;
 
-    if (activeIndex !== -1 && activeIndex !== this.app.segments.currentIndex) {
-      this.app.segments.currentIndex = activeIndex;
-      this.currentPlayCount = 0;
-      if (activeSeg?.playbackRate) {
-        try { this.currentVideo.playbackRate = activeSeg.playbackRate; } catch (_) {}
+      // 1. If a custom LoopScriptEngine sequence is running, let it drive playback
+      if (this.app?.script && this.app.script.isRunning) {
+        this.app.script.tick(currentTime);
+        if (typeof callback === 'function') callback();
+        return;
       }
-      if (this.app?.timeline) this.app.timeline.update();
-      if (typeof callback === 'function') callback();
-      return;
-    }
 
-    let currentIndex = this.app.segments.currentIndex;
-    if (currentIndex < 0 || currentIndex >= segments.length) {
-      currentIndex = 0;
-      this.app.segments.currentIndex = 0;
-    }
+      const segments = this.app?.segments?.segments || [];
 
-    const currentSegment = segments[currentIndex];
-    if (!currentSegment) {
-      if (typeof callback === 'function') callback();
-      return;
-    }
-
-    if (currentTime >= currentSegment.times[1]) {
-      if (this.currentPlayCount < currentSegment.repeatCount - 1) {
-        this.currentPlayCount++;
-        this.currentVideo.currentTime = currentSegment.times[0];
-      } else {
-        this.currentPlayCount = 0;
-        const nextIndex = (currentIndex + 1) % segments.length;
-        this.app.segments.currentIndex = nextIndex;
-        const nextSeg = segments[nextIndex];
-        this.currentVideo.currentTime = nextSeg.times[0];
-        if (nextSeg?.playbackRate) {
-          try { this.currentVideo.playbackRate = nextSeg.playbackRate; } catch (_) {}
-        }
-        this._lastCueSegmentId = nextSeg.id;
+      // Notify accompanying HTML cue when playhead enters a named loop (even if loop-pause is ON)
+      const activeIndex = segments.findIndex((s) => s.contains(currentTime));
+      const activeSeg = activeIndex !== -1 ? segments[activeIndex] : null;
+      if (activeSeg && activeSeg.id !== this._lastCueSegmentId) {
+        this._lastCueSegmentId = activeSeg.id;
         if (this.app && typeof this.app._emitCueForSegment === 'function') {
-          this.app._emitCueForSegment(nextSeg, { source: 'loop-advance' });
+          this.app._emitCueForSegment(activeSeg, { source: 'playhead' });
+        }
+      } else if (!activeSeg && this._lastCueSegmentId && this.isLoopPaused) {
+        this._lastCueSegmentId = null;
+        if (this.app && typeof this.app._emitCueForSegment === 'function') {
+          this.app._emitCueForSegment(null, { source: 'playhead' });
+        }
+      }
+
+      if (this.isLoopPaused || segments.length === 0) {
+        if (typeof callback === 'function') callback();
+        return;
+      }
+
+      if (this._loopSeekGuardUntil && Date.now() < this._loopSeekGuardUntil) {
+        if (this._loopSeekTarget != null && Math.abs(currentTime - this._loopSeekTarget) > 0.3) {
+          if (typeof callback === 'function') callback();
+          return;
+        }
+        this._loopSeekGuardUntil = 0;
+      }
+
+      if (activeIndex !== -1 && activeIndex !== this.app.segments.currentIndex) {
+        this.app.segments.currentIndex = activeIndex;
+        this.currentPlayCount = 0;
+        if (activeSeg?.playbackRate) {
+          try { this.currentVideo.playbackRate = activeSeg.playbackRate; } catch (_) {}
         }
         if (this.app?.timeline) this.app.timeline.update();
+        if (typeof callback === 'function') callback();
+        return;
       }
-    } else if (currentTime < currentSegment.times[0] && activeIndex === -1) {
-      const nextSegmentIndex = segments.findIndex((s) => s.times[0] > currentTime);
 
-      if (nextSegmentIndex !== -1) {
-        this.app.segments.currentIndex = nextSegmentIndex;
-        this.currentVideo.currentTime = segments[nextSegmentIndex].times[0];
-      } else if (segments.length > 0) {
+      let currentIndex = this.app.segments.currentIndex;
+      if (currentIndex < 0 || currentIndex >= segments.length) {
+        currentIndex = 0;
         this.app.segments.currentIndex = 0;
-        this.currentVideo.currentTime = segments[0].times[0];
       }
+
+      const currentSegment = segments[currentIndex];
+      if (!currentSegment) {
+        if (typeof callback === 'function') callback();
+        return;
+      }
+
+      if (currentTime >= currentSegment.times[1]) {
+        if (this.currentPlayCount < currentSegment.repeatCount - 1) {
+          this.currentPlayCount++;
+          this._loopSeekTarget = currentSegment.times[0];
+          this._loopSeekGuardUntil = Date.now() + 200;
+          this.currentVideo.currentTime = currentSegment.times[0];
+        } else {
+          this.currentPlayCount = 0;
+          const nextIndex = (currentIndex + 1) % segments.length;
+          this.app.segments.currentIndex = nextIndex;
+          const nextSeg = segments[nextIndex];
+          this._loopSeekTarget = nextSeg.times[0];
+          this._loopSeekGuardUntil = Date.now() + 200;
+          this.currentVideo.currentTime = nextSeg.times[0];
+          if (nextSeg?.playbackRate) {
+            try { this.currentVideo.playbackRate = nextSeg.playbackRate; } catch (_) {}
+          }
+          this._lastCueSegmentId = nextSeg.id;
+          if (this.app && typeof this.app._emitCueForSegment === 'function') {
+            this.app._emitCueForSegment(nextSeg, { source: 'loop-advance' });
+          }
+          if (this.app?.timeline) this.app.timeline.update();
+        }
+      } else if (currentTime < currentSegment.times[0] && activeIndex === -1) {
+        const nextSegmentIndex = segments.findIndex((s) => s.times[0] > currentTime);
+
+        if (nextSegmentIndex !== -1) {
+          this.app.segments.currentIndex = nextSegmentIndex;
+          this._loopSeekTarget = segments[nextSegmentIndex].times[0];
+          this._loopSeekGuardUntil = Date.now() + 200;
+          this.currentVideo.currentTime = segments[nextSegmentIndex].times[0];
+        } else if (segments.length > 0) {
+          this.app.segments.currentIndex = 0;
+          this._loopSeekTarget = segments[0].times[0];
+          this._loopSeekGuardUntil = Date.now() + 200;
+          this.currentVideo.currentTime = segments[0].times[0];
+        }
+      }
+
+      if (typeof callback === 'function') callback();
     }
-
-    if (typeof callback === 'function') callback();
-  }
-
   toggleLoopPause() {
     this.isLoopPaused = !this.isLoopPaused;
     this.getVideo((videoAdapter) => {

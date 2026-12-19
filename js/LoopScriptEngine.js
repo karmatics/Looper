@@ -434,150 +434,155 @@ class LoopScriptEngine {
   }
 
   stop(opts = {}) {
-    const wasRunning = this.isRunning;
-    this._clearGapTimers();
-    this.isRunning = false;
-    this.isPaused = false;
-    this.isWaitingGap = false;
-    this.hideVideoActive = false;
-    this.gapRemainingSec = 0;
-    this._pendingStartOffset = 0;
-    this._instantChainCount = 0;
-    this.currentStepIndex = -1;
-    this.currentRepeatIndex = 0;
+      const wasRunning = this.isRunning;
+      this._clearGapTimers();
+      this.isRunning = false;
+      this.isPaused = false;
+      this.isWaitingGap = false;
+      this.hideVideoActive = false;
+      this.gapRemainingSec = 0;
+      this._pendingStartOffset = 0;
+      this._instantChainCount = 0;
+      this._seekGuardUntil = 0;
+      this._seekTargetTime = null;
+      this.currentStepIndex = -1;
+      this.currentRepeatIndex = 0;
 
-    if (!opts.keepVisualState) {
-      this.resetVisualState();
-    }
+      if (!opts.keepVisualState) {
+        this.resetVisualState();
+      }
 
-    if (opts.pauseVideo && this.app?.video?.currentVideo) {
-      try { this.app.video.currentVideo.pause(); } catch (_) {}
+      if (opts.pauseVideo && this.app?.video?.currentVideo) {
+        try { this.app.video.currentVideo.pause(); } catch (_) {}
+      }
+      if (!opts.silentStop && (wasRunning || opts.forceEmit)) {
+        this._emit('stop', { info: null });
+      }
     }
-    if (wasRunning || opts.forceEmit) {
-      this._emit('stop', { info: null });
-    }
-  }
 
   jumpToStep(index) {
-    this._clearGapTimers();
-    this.isWaitingGap = false;
-    this.hideVideoActive = false;
-    this.gapRemainingSec = 0;
+      this._clearGapTimers();
+      this.isWaitingGap = false;
+      this.hideVideoActive = false;
+      this.gapRemainingSec = 0;
+      this._seekGuardUntil = 0;
+      this._seekTargetTime = null;
 
-    if (index < 0 || index >= this.steps.length) {
-      this.stop({ pauseVideo: true });
-      this._emit('complete', {});
-      return false;
-    }
-
-    const step = this.steps[index];
-    this.currentStepIndex = index;
-    this.currentRepeatIndex = 0;
-
-    // 1. Standalone WAIT / PAUSE item
-    if (step.type === 'wait') {
-      const sec = Number(step.seconds) || 0;
-      if (sec < 0) {
-        this._pendingStartOffset = Math.abs(sec);
-        return this._advanceInstantStep();
+      if (index < 0 || index >= this.steps.length) {
+        this.stop({ pauseVideo: true, silentStop: true });
+        this._emit('complete', {});
+        return false;
       }
-      if (sec === 0) {
-        return this._advanceInstantStep();
-      }
-      this._instantChainCount = 0;
-      const video = this.app?.video?.currentVideo;
-      if (video && !video.paused) {
-        try { video.pause(); } catch (_) {}
-      }
-      this.hideVideoActive = Boolean(step.hideVideo);
-      this._emit('stepChange', { info: this.getActiveStepInfo() });
-      this._startGapDelay(sec, this.hideVideoActive, () => this._advanceAfterStep());
-      return true;
-    }
 
-    // 2. VISIBILITY / ZOOM / SPEED / CUE stage choreography events
-    if (step.type === 'visibility' || step.type === 'speed') {
-      this.applyStepVisualEffect(step);
-      this._emit('stepChange', { info: this.getActiveStepInfo() });
-      return this._advanceInstantStep();
-    }
+      const step = this.steps[index];
+      this.currentStepIndex = index;
+      this.currentRepeatIndex = 0;
 
-    if (step.type === 'zoom') {
-      this.applyStepVisualEffect(step);
-      this._emit('stepChange', { info: this.getActiveStepInfo() });
-      if (step.waitForAnim && step.durationMs > 50) {
-        this._instantChainCount = 0;
-        this._startGapDelay(step.durationMs / 1000, false, () => this._advanceAfterStep());
-        return true;
-      }
-      return this._advanceInstantStep();
-    }
-
-    if (step.type === 'cue') {
-      this.applyStepVisualEffect(step);
-      this._emit('stepChange', { info: this.getActiveStepInfo() });
-      if (step.holdSec > 0) {
+      // 1. Standalone WAIT / GAP item
+      if (step.type === 'wait') {
+        const sec = Number(step.seconds) || 0;
+        if (sec < 0) {
+          this._pendingStartOffset = Math.abs(sec);
+          return this._advanceInstantStep();
+        }
+        if (sec === 0) {
+          return this._advanceInstantStep();
+        }
         this._instantChainCount = 0;
         const video = this.app?.video?.currentVideo;
         if (video && !video.paused) {
           try { video.pause(); } catch (_) {}
         }
-        this._startGapDelay(step.holdSec, false, () => this._advanceAfterStep());
+        this.hideVideoActive = Boolean(step.hideVideo);
+        this._emit('stepChange', { info: this.getActiveStepInfo() });
+        this._startGapDelay(sec, this.hideVideoActive, () => this._advanceAfterStep());
         return true;
       }
-      return this._advanceInstantStep();
-    }
 
-    // 3. SEGMENT item
-    let targetIdx = index;
-    let curStep = step;
-    let segment = this.resolveStepSegment(curStep);
-    while (curStep && curStep.type === 'segment' && !segment && targetIdx + 1 < this.steps.length) {
-      targetIdx++;
-      curStep = this.steps[targetIdx];
-      if (curStep.type !== 'segment') return this.jumpToStep(targetIdx);
-      segment = this.resolveStepSegment(curStep);
-    }
-
-    if (!segment) {
-      this.stop({ pauseVideo: true });
-      this._emit('error', { message: `Segment not found for step #${index + 1}` });
-      return false;
-    }
-
-    this._instantChainCount = 0;
-    this.currentStepIndex = targetIdx;
-    this.currentRepeatIndex = 0;
-    this.hideVideoActive = false;
-
-    const segIdx = this.app?.segments?.segments?.indexOf(segment);
-    if (segIdx !== undefined && segIdx >= 0) {
-      this.app.segments.currentIndex = segIdx;
-    }
-
-    const offset = this._pendingStartOffset || 0;
-    this._pendingStartOffset = 0;
-    const startAt = Math.min(Math.max(segment.times[0], segment.times[0] + offset), Math.max(segment.times[0], segment.times[1] - 0.1));
-
-    const rate = curStep.playbackRate
-      || (segment.playbackRate && segment.playbackRate !== 1 ? segment.playbackRate : null)
-      || this.visualState.playbackRate
-      || segment.playbackRate
-      || 1;
-    const video = this.app?.video?.currentVideo;
-    if (video) {
-      try { video.playbackRate = rate; } catch (_) {}
-      video.currentTime = startAt;
-      if (!this.isPaused) {
-        try { video.play(); } catch (_) {}
+      // 2. VISIBILITY / ZOOM / SPEED / CUE stage choreography events
+      if (step.type === 'visibility' || step.type === 'speed') {
+        this.applyStepVisualEffect(step);
+        this._emit('stepChange', { info: this.getActiveStepInfo() });
+        return this._advanceInstantStep();
       }
+
+      if (step.type === 'zoom') {
+        this.applyStepVisualEffect(step);
+        this._emit('stepChange', { info: this.getActiveStepInfo() });
+        if (step.waitForAnim && step.durationMs > 50) {
+          this._instantChainCount = 0;
+          this._startGapDelay(step.durationMs / 1000, false, () => this._advanceAfterStep());
+          return true;
+        }
+        return this._advanceInstantStep();
+      }
+
+      if (step.type === 'cue') {
+        this.applyStepVisualEffect(step);
+        this._emit('stepChange', { info: this.getActiveStepInfo() });
+        if (step.holdSec > 0) {
+          this._instantChainCount = 0;
+          const video = this.app?.video?.currentVideo;
+          if (video && !video.paused) {
+            try { video.pause(); } catch (_) {}
+          }
+          this._startGapDelay(step.holdSec, false, () => this._advanceAfterStep());
+          return true;
+        }
+        return this._advanceInstantStep();
+      }
+
+      // 3. SEGMENT item
+      let targetIdx = index;
+      let curStep = step;
+      let segment = this.resolveStepSegment(curStep);
+      while (curStep && curStep.type === 'segment' && !segment && targetIdx + 1 < this.steps.length) {
+        targetIdx++;
+        curStep = this.steps[targetIdx];
+        if (curStep.type !== 'segment') return this.jumpToStep(targetIdx);
+        segment = this.resolveStepSegment(curStep);
+      }
+
+      if (!segment) {
+        this.stop({ pauseVideo: true });
+        this._emit('error', { message: `Segment not found for step #${index + 1}` });
+        return false;
+      }
+
+      this._instantChainCount = 0;
+      this.currentStepIndex = targetIdx;
+      this.currentRepeatIndex = 0;
+      this.hideVideoActive = false;
+
+      const segIdx = this.app?.segments?.segments?.indexOf(segment);
+      if (segIdx !== undefined && segIdx >= 0) {
+        this.app.segments.currentIndex = segIdx;
+      }
+
+      const offset = this._pendingStartOffset || 0;
+      this._pendingStartOffset = 0;
+      const startAt = Math.min(Math.max(segment.times[0], segment.times[0] + offset), Math.max(segment.times[0], segment.times[1] - 0.1));
+
+      const rate = curStep.playbackRate
+        || (segment.playbackRate && segment.playbackRate !== 1 ? segment.playbackRate : null)
+        || this.visualState.playbackRate
+        || segment.playbackRate
+        || 1;
+      const video = this.app?.video?.currentVideo;
+      if (video) {
+        try { video.playbackRate = rate; } catch (_) {}
+        this._seekTargetTime = startAt;
+        this._seekGuardUntil = Date.now() + 240;
+        video.currentTime = startAt;
+        if (!this.isPaused) {
+          try { video.play(); } catch (_) {}
+        }
+      }
+
+      if (this.app?.timeline) this.app.timeline.update();
+      this._emit('stepChange', { info: this.getActiveStepInfo() });
+      return true;
     }
-
-    if (this.app?.timeline) this.app.timeline.update();
-    this._emit('stepChange', { info: this.getActiveStepInfo() });
-    return true;
-  }
-
   _advanceInstantStep() {
     if (!this.isRunning) return false;
     this._instantChainCount++;
@@ -594,17 +599,16 @@ class LoopScriptEngine {
   }
 
   nextStep() {
-    if (!this.steps.length) return false;
-    const next = this.currentStepIndex + 1;
-    if (next >= this.steps.length) {
-      if (this.loopScript) return this.jumpToStep(0);
-      this.stop({ pauseVideo: true });
-      this._emit('complete', {});
-      return false;
+      if (!this.steps.length) return false;
+      const next = this.currentStepIndex + 1;
+      if (next >= this.steps.length) {
+        if (this.loopScript) return this.jumpToStep(0);
+        this.stop({ pauseVideo: true, silentStop: true });
+        this._emit('complete', {});
+        return false;
+      }
+      return this.jumpToStep(next);
     }
-    return this.jumpToStep(next);
-  }
-
   prevStep() {
     if (!this.steps.length) return false;
     const prev = Math.max(0, this.currentStepIndex - 1);
@@ -612,49 +616,61 @@ class LoopScriptEngine {
   }
 
   tick(currentTime) {
-    if (!this.isRunning || this.isPaused || this.isWaitingGap) return false;
-    const info = this.getActiveStepInfo();
-    if (!info || !info.segment) return false;
+      if (!this.isRunning || this.isPaused || this.isWaitingGap) return false;
+      const info = this.getActiveStepInfo();
+      if (!info || !info.segment) return false;
 
-    const { step, segment, totalRepeats } = info;
-    if (currentTime >= segment.times[1] - 0.015) {
-      if (this.currentRepeatIndex + 1 < totalRepeats) {
-        this.currentRepeatIndex++;
-        const video = this.app?.video?.currentVideo;
-        if (video) video.currentTime = segment.times[0];
-        this._emit('repeat', { info: this.getActiveStepInfo() });
-        return true;
-      }
+      const video = this.app?.video?.currentVideo;
+      if (video?.seeking) return false;
 
-      if (step.delayAfter > 0) {
-        const video = this.app?.video?.currentVideo;
-        if (video && !video.paused) {
-          try { video.pause(); } catch (_) {}
+      const { step, segment, totalRepeats } = info;
+      if (this._seekGuardUntil && Date.now() < this._seekGuardUntil) {
+        const tol = Math.max(0.25, Math.min(0.6, segment.duration * 0.45));
+        if (this._seekTargetTime != null && Math.abs(currentTime - this._seekTargetTime) > tol) {
+          return false;
         }
-        this._startGapDelay(step.delayAfter, false, () => this._advanceAfterStep());
-        return true;
+        this._seekGuardUntil = 0;
       }
 
-      this._advanceAfterStep();
-      return true;
-    }
-    return false;
-  }
+      if (currentTime >= segment.times[1] - 0.015) {
+        if (this.currentRepeatIndex + 1 < totalRepeats) {
+          this.currentRepeatIndex++;
+          if (video) {
+            this._seekTargetTime = segment.times[0];
+            this._seekGuardUntil = Date.now() + 240;
+            video.currentTime = segment.times[0];
+          }
+          this._emit('repeat', { info: this.getActiveStepInfo() });
+          return true;
+        }
 
-  _advanceAfterStep() {
-    if (!this.isRunning) return false;
-    const nextIdx = this.currentStepIndex + 1;
-    if (nextIdx < this.steps.length) {
-      return this.jumpToStep(nextIdx);
-    } else if (this.loopScript) {
-      return this.jumpToStep(0);
-    } else {
-      this.stop({ pauseVideo: true });
-      this._emit('complete', {});
+        if (step.delayAfter > 0) {
+          if (video && !video.paused) {
+            try { video.pause(); } catch (_) {}
+          }
+          this._startGapDelay(step.delayAfter, false, () => this._advanceAfterStep());
+          return true;
+        }
+
+        this._advanceAfterStep();
+        return true;
+      }
       return false;
     }
-  }
 
+  _advanceAfterStep() {
+      if (!this.isRunning) return false;
+      const nextIdx = this.currentStepIndex + 1;
+      if (nextIdx < this.steps.length) {
+        return this.jumpToStep(nextIdx);
+      } else if (this.loopScript) {
+        return this.jumpToStep(0);
+      } else {
+        this.stop({ pauseVideo: true, silentStop: true });
+        this._emit('complete', {});
+        return false;
+      }
+    }
   _startGapDelay(seconds, hideVideo, onDone) {
     this._clearGapTimers();
     this.isWaitingGap = true;

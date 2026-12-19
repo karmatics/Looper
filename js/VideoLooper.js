@@ -89,41 +89,43 @@ class VideoLooper {
   }
 
   _handleScriptEvent(ev) {
-      if (typeof this.options.onStateChange === 'function') {
-        try { this.options.onStateChange({ type: 'script:' + ev.type, detail: ev, looper: this }); } catch (_) {}
-      }
-      if (typeof this.options.onCueChange === 'function') {
-        const info = ev.info || this.script?.getActiveStepInfo?.() || null;
-        if (['stepChange', 'repeat', 'gapStart', 'gapTick', 'visualState', 'stop', 'complete'].includes(ev.type)) {
-          const step = info?.step || null;
-          let title = info?.segment?.name || step?.loopName || '';
-          if (step?.type === 'wait') title = `Pause (${step.seconds}s)`;
-          else if (step?.type === 'visibility') title = `Video ${step.mode}`;
-          else if (step?.type === 'zoom') title = step.scale <= 1.01 ? 'Zoom Reset' : `Zoom ${step.scale}×`;
-          else if (step?.type === 'speed') title = `Speed ${step.rate}×`;
-          else if (step?.type === 'cue') title = 'Cue Note';
+        if (typeof this.options.onStateChange === 'function') {
+          try { this.options.onStateChange({ type: 'script:' + ev.type, detail: ev, looper: this }); } catch (_) {}
+        }
+        if (typeof this.options.onCueChange === 'function') {
+          const info = ev.info || this.script?.getActiveStepInfo?.() || null;
+          if (['stepChange', 'repeat', 'gapStart', 'gapTick', 'pause', 'resume', 'visualState', 'stop', 'complete'].includes(ev.type)) {
+            const step = info?.step || null;
+            let title = info?.segment?.name || step?.loopName || '';
+            if (step?.type === 'wait') title = step.hideVideo ? `Empty Gap (${step.seconds}s)` : `Hold Pause (${step.seconds}s)`;
+            else if (step?.type === 'visibility') title = `Video ${step.mode}`;
+            else if (step?.type === 'zoom') title = step.scale <= 1.01 ? 'Zoom Reset' : `Zoom ${step.scale}×`;
+            else if (step?.type === 'speed') title = `Speed ${step.rate}×`;
+            else if (step?.type === 'cue') title = 'Cue Note';
+            else if (ev.type === 'complete') title = 'Script Complete';
 
-          try {
-            this.options.onCueChange({
-              mode: 'script',
-              eventType: ev.type,
-              segment: info?.segment || null,
-              step,
-              stepIndex: info?.stepIndex ?? -1,
-              totalSteps: info?.totalSteps ?? 0,
-              repeatIndex: info?.repeatIndex ?? 0,
-              totalRepeats: info?.totalRepeats ?? 1,
-              isWaitingGap: Boolean(ev.isWaitingGap),
-              hideVideo: Boolean(ev.hideVideo || info?.hideVideo),
-              gapRemainingSec: ev.gapRemainingSec || 0,
-              visualState: ev.visualState || this.script?.visualState || null,
-              html: info?.html || ev.visualState?.stickyCueHtml || '',
-              title
-            });
-          } catch (_) {}
+            try {
+              this.options.onCueChange({
+                mode: 'script',
+                eventType: ev.type,
+                segment: info?.segment || null,
+                step,
+                stepIndex: info?.stepIndex ?? -1,
+                totalSteps: info?.totalSteps ?? 0,
+                repeatIndex: info?.repeatIndex ?? 0,
+                totalRepeats: info?.totalRepeats ?? 1,
+                isPaused: Boolean(ev.isPaused),
+                isWaitingGap: Boolean(ev.isWaitingGap),
+                hideVideo: Boolean(ev.hideVideo || info?.hideVideo),
+                gapRemainingSec: ev.gapRemainingSec || 0,
+                visualState: ev.visualState || this.script?.visualState || null,
+                html: info?.html || ev.visualState?.stickyCueHtml || '',
+                title
+              });
+            } catch (_) {}
+          }
         }
       }
-    }
   exportProject(extraMeta = {}) {
     return {
       schema: 'luno-looper-v1',
