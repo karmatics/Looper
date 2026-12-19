@@ -205,7 +205,7 @@ class Looper {
           this._videoCurtainEl = makeElement('div', { className: 'lp-video-curtain' }, [
             this._curtainTimerEl,
             this._curtainSubEl,
-            makeElement('button', { className: 'lp-btn pri sm', onclick: () => this.looper?.script?.nextStep() }, '⏭ Skip Gap')
+            makeElement('button', { className: 'lp-btn pri sm', onclick: () => this.looper?.script?.nextStep() }, '�� Skip Gap')
           ]);
 
           const urlInput = makeElement('input', { type: 'text', className: 'lp-input', placeholder: 'Or paste a direct .mp4 / .webm URL…' });
@@ -350,118 +350,119 @@ class Looper {
         }
 
   _initEngine() {
-        this._scriptCardRefs = new Map();
-        this._scriptControls = null;
-        this._draggingStepIndex = null;
+      this._scriptCardRefs = new Map();
+      this._scriptControls = null;
+      this._draggingStepIndex = null;
 
-        this._syncScriptPlaybackUI = (evType = '') => {
-          const engine = this.looper?.script;
-          if (!engine) return;
+      this._syncScriptPlaybackUI = (evType = '') => {
+        const engine = this.looper?.script;
+        if (!engine) return;
 
-          if (this._scriptControls) {
-            const { runBtn, pauseBtn, stopBtn, totalSecEl } = this._scriptControls;
-            if (runBtn) {
-              runBtn.textContent = engine.isRunning && !engine.isPaused
-                ? '● Running…'
-                : (engine.isPaused ? '▶ Resume' : '▶ Run Script');
-            }
-            if (pauseBtn) {
-              pauseBtn.style.display = engine.isRunning ? '' : 'none';
-              pauseBtn.textContent = engine.isPaused ? '▶' : '⏸';
-            }
-            if (stopBtn) {
-              stopBtn.style.display = engine.isRunning ? '' : 'none';
-            }
-            if (totalSecEl) {
-              const totalSec = this.computeScriptDurationSec();
-              totalSecEl.textContent = totalSec > 0 ? `· ⏱ ${totalSec.toFixed(1)}s` : '';
-            }
+        if (this._scriptControls) {
+          const { runBtn, pauseBtn, stopBtn, totalSecEl } = this._scriptControls;
+          if (runBtn) {
+            runBtn.textContent = engine.isRunning && !engine.isPaused
+              ? '● Running…'
+              : (engine.isPaused ? '▶ Resume' : '▶ Run Script');
           }
+          if (pauseBtn) {
+            pauseBtn.style.display = engine.isRunning ? '' : 'none';
+            pauseBtn.textContent = engine.isPaused ? '▶' : '⏸';
+          }
+          if (stopBtn) {
+            stopBtn.style.display = engine.isRunning ? '' : 'none';
+          }
+          if (totalSecEl) {
+            const totalSec = this.computeScriptDurationSec();
+            totalSecEl.textContent = totalSec > 0 ? `· ⏱ ${totalSec.toFixed(1)}s` : '';
+          }
+        }
 
-          const activeIdx = engine.isRunning ? engine.currentStepIndex : -1;
-          engine.steps.forEach((step, idx) => {
-            const ref = this._scriptCardRefs?.get(step.id);
-            if (!ref) return;
-            const isRunningThis = idx === activeIdx;
-            ref.card.classList.toggle('running', isRunningThis);
+        const activeIdx = engine.isRunning ? engine.currentStepIndex : -1;
+        engine.steps.forEach((step, idx) => {
+          const ref = this._scriptCardRefs?.get(step.id);
+          if (!ref) return;
+          const isRunningThis = idx === activeIdx;
+          ref.card.classList.toggle('running', isRunningThis);
 
-            if (ref.livePill) {
-              if (!isRunningThis) {
-                ref.livePill.style.display = 'none';
-                ref.livePill.textContent = '';
+          if (ref.livePill) {
+            if (!isRunningThis) {
+              ref.livePill.style.display = 'none';
+              ref.livePill.textContent = '';
+            } else {
+              ref.livePill.style.display = 'inline-flex';
+              if (engine.isWaitingGap) {
+                ref.livePill.textContent = engine.isPaused
+                  ? `⏸ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`
+                  : `⏳ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`;
+              } else if (step.type === 'segment') {
+                const seg = engine.resolveStepSegment(step);
+                const totalReps = step.repeats || seg?.repeatCount || 1;
+                ref.livePill.textContent = engine.isPaused
+                  ? `⏸ ${engine.currentRepeatIndex + 1}/${totalReps}`
+                  : `▶ ${engine.currentRepeatIndex + 1}/${totalReps}`;
               } else {
-                ref.livePill.style.display = 'inline-flex';
-                if (engine.isWaitingGap) {
-                  ref.livePill.textContent = engine.isPaused
-                    ? `⏸ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`
-                    : `⏳ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`;
-                } else if (step.type === 'segment') {
-                  const seg = engine.resolveStepSegment(step);
-                  const totalReps = step.repeats || seg?.repeatCount || 1;
-                  ref.livePill.textContent = engine.isPaused
-                    ? `⏸ ${engine.currentRepeatIndex + 1}/${totalReps}`
-                    : `▶ ${engine.currentRepeatIndex + 1}/${totalReps}`;
-                } else {
-                  ref.livePill.textContent = engine.isPaused ? '⏸' : '▶';
-                }
+                ref.livePill.textContent = engine.isPaused ? '⏸' : '▶';
               }
             }
+          }
 
-            if (isRunningThis && evType === 'script:stepChange') {
-              try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
-            }
-          });
-        };
-
-        this.looper = VideoLooper.mount(this.videoEl, {
-          embedded: true,
-          timelineContainer: this._timelineHostEl,
-          mergeOverlapping: true,
-          enableKeystrokes: true,
-          onCueChange: (cue) => this._renderCueStage(cue),
-          onStateChange: (ev) => {
-            this._syncTabCounts();
-            this._syncTransportUI();
-            if (ev.detail?.segment?.id) this.selectedLoopId = ev.detail.segment.id;
-            if (ev.type === 'script:visualState' || ev.type === 'script:stop' || ev.type === 'script:complete') {
-              this._previewVisualState = null;
-              this._applyStageVisualState(ev.detail?.visualState || this.looper?.script?.visualState);
-            }
-            if (['add', 'update', 'remove', 'reorder', 'clear', 'load', 'import', 'script:stepsChanged'].includes(ev.type)) {
-              this._scheduleAutoSave();
-            }
-
-            if (ev.type.startsWith('script:') && ev.type !== 'script:stepsChanged') {
-              this._syncScriptPlaybackUI(ev.type);
-              return;
-            }
-
-            // Avoid yanking focus if the user is actively typing inside the sidebar
-            const activeEl = document.activeElement;
-            const editingInsideSidebar = Boolean(
-              activeEl && this._sidebarBodyEl && this._sidebarBodyEl.contains(activeEl) &&
-              ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
-            );
-            if (editingInsideSidebar && ev.type === 'script:stepsChanged') {
-              this._syncScriptPlaybackUI(ev.type);
-              return;
-            }
-
-            this._renderSidebar();
+          if (isRunningThis && evType === 'script:stepChange') {
+            try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
           }
         });
+      };
 
-        const onEsc = (e) => {
-          if (e.key === 'Escape' && this._zoomPickerStepId) {
-            this.stopZoomTargetPicker();
+      this.looper = VideoLooper.mount(this.videoEl, {
+        embedded: true,
+        timelineContainer: this._timelineHostEl,
+        mergeOverlapping: true,
+        enableKeystrokes: true,
+        onCueChange: (cue) => this._renderCueStage(cue),
+        onStateChange: (ev) => {
+          this._syncTabCounts();
+          this._syncTransportUI();
+          if (ev.detail?.segment?.id) this.selectedLoopId = ev.detail.segment.id;
+          if (ev.type === 'script:visualState' || ev.type === 'script:stop' || ev.type === 'script:complete') {
+            this._previewVisualState = null;
+            this._applyStageVisualState(ev.detail?.visualState || this.looper?.script?.visualState);
           }
-        };
-        window.addEventListener('keydown', onEsc);
-        this._cleanupFns.push(() => window.removeEventListener('keydown', onEsc));
+          if (['add', 'update', 'remove', 'reorder', 'clear', 'load', 'import', 'script:stepsChanged'].includes(ev.type)) {
+            this._scheduleAutoSave();
+          }
 
-        this._timeInterval = setInterval(() => this._syncTimecode(), 80);
-        this._renderSidebar();
-      }
+          if (ev.type.startsWith('script:') && ev.type !== 'script:stepsChanged') {
+            this._syncScriptPlaybackUI(ev.type);
+            return;
+          }
+
+          // Only skip full sidebar re-render while actively typing inside an input/textarea on an in-place 'update'.
+          // Structural changes (add, move, remove, clear, load) and <select> changes ALWAYS re-render so the DOM stays in exact sync!
+          const activeEl = document.activeElement;
+          const typingInTextField = Boolean(
+            activeEl && this._sidebarBodyEl && this._sidebarBodyEl.contains(activeEl) &&
+            (activeEl.tagName === 'TEXTAREA' || (activeEl.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'range'].includes(activeEl.type)))
+          );
+          if (typingInTextField && ev.type === 'script:stepsChanged' && ev.detail?.action === 'update') {
+            this._syncScriptPlaybackUI(ev.type);
+            return;
+          }
+
+          this._renderSidebar();
+        }
+      });
+
+      const onEsc = (e) => {
+        if (e.key === 'Escape' && this._zoomPickerStepId) {
+          this.stopZoomTargetPicker();
+        }
+      };
+      window.addEventListener('keydown', onEsc);
+      this._cleanupFns.push(() => window.removeEventListener('keydown', onEsc));
+
+      this._timeInterval = setInterval(() => this._syncTimecode(), 80);
+      this._renderSidebar();
+    }
   _scheduleAutoSave() {
     if (typeof LooperStore === 'undefined') return;
     if (this._saveTimer) clearTimeout(this._saveTimer);
@@ -857,60 +858,63 @@ class Looper {
     }
 
   _handleDropIntoScript(ev, insertAt = null) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const engine = this.looper.script;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const engine = this.looper.script;
 
-        let fromIdxStr = ev.dataTransfer?.getData('application/x-luno-looper-step-index') || '';
-        if (fromIdxStr === '' && this._draggingStepIndex != null) {
-          fromIdxStr = String(this._draggingStepIndex);
-        }
-        this._draggingStepIndex = null;
-
-        if (fromIdxStr !== '') {
-          const fromIdx = parseInt(fromIdxStr, 10);
-          if (Number.isInteger(fromIdx) && fromIdx >= 0 && fromIdx < engine.steps.length) {
-            const target = insertAt !== null
-              ? (insertAt > fromIdx ? insertAt - 1 : insertAt)
-              : engine.steps.length - 1;
-            const clamped = Math.max(0, Math.min(engine.steps.length - 1, target));
-            if (clamped !== fromIdx) {
-              engine.moveStep(fromIdx, clamped);
-            }
-          }
-          return;
-        }
-
-        const eventType = ev.dataTransfer?.getData('application/x-luno-looper-event-type') || '';
-        if (eventType) {
-          const def = this._createDefaultStepForType(eventType);
-          if (!def) {
-            this._setStatus('Press L on the video to mark a segment first.');
-            return;
-          }
-          const added = engine.addStep(def, insertAt);
-          this.selectedStepId = added.id;
-          this._setStatus(`Added ${LoopScriptEngine.STEP_TYPES[eventType]?.label || eventType} to Script!`);
-          return;
-        }
-
-        const segId = ev.dataTransfer?.getData('application/x-luno-looper-segment') || '';
-        if (segId) {
-          const seg = this.looper.segments.getById(segId);
-          if (seg) {
-            const added = engine.addStep({
-              type: 'segment',
-              loopId: seg.id,
-              loopName: seg.name,
-              repeats: seg.repeatCount,
-              playbackRate: seg.playbackRate !== 1 ? seg.playbackRate : null
-            }, insertAt);
-            this.selectedStepId = added.id;
-            this._setStatus(`Dropped "${seg.name}" into Script!`);
-          }
-        }
+      if (document.activeElement && this._sidebarBodyEl?.contains(document.activeElement)) {
+        try { document.activeElement.blur(); } catch (_) {}
       }
 
+      let fromIdxStr = ev.dataTransfer?.getData('application/x-luno-looper-step-index') || '';
+      if (fromIdxStr === '' && this._draggingStepIndex != null) {
+        fromIdxStr = String(this._draggingStepIndex);
+      }
+      this._draggingStepIndex = null;
+
+      if (fromIdxStr !== '') {
+        const fromIdx = parseInt(fromIdxStr, 10);
+        if (Number.isInteger(fromIdx) && fromIdx >= 0 && fromIdx < engine.steps.length) {
+          const target = insertAt !== null
+            ? (insertAt > fromIdx ? insertAt - 1 : insertAt)
+            : engine.steps.length - 1;
+          const clamped = Math.max(0, Math.min(engine.steps.length - 1, target));
+          if (clamped !== fromIdx) {
+            engine.moveStep(fromIdx, clamped);
+          }
+        }
+        return;
+      }
+
+      const eventType = ev.dataTransfer?.getData('application/x-luno-looper-event-type') || '';
+      if (eventType) {
+        const def = this._createDefaultStepForType(eventType);
+        if (!def) {
+          this._setStatus('Press L on the video to mark a segment first.');
+          return;
+        }
+        const added = engine.addStep(def, insertAt);
+        this.selectedStepId = added.id;
+        this._setStatus(`Added ${LoopScriptEngine.STEP_TYPES[eventType]?.label || eventType} to Script!`);
+        return;
+      }
+
+      const segId = ev.dataTransfer?.getData('application/x-luno-looper-segment') || '';
+      if (segId) {
+        const seg = this.looper.segments.getById(segId);
+        if (seg) {
+          const added = engine.addStep({
+            type: 'segment',
+            loopId: seg.id,
+            loopName: seg.name,
+            repeats: seg.repeatCount,
+            playbackRate: seg.playbackRate !== 1 ? seg.playbackRate : null
+          }, insertAt);
+          this.selectedStepId = added.id;
+          this._setStatus(`Dropped "${seg.name}" into Script!`);
+        }
+      }
+    }
   _renderScriptTab() {
         const engine = this.looper.script;
         const segs = this.looper.segments.segments;
@@ -1140,7 +1144,7 @@ class Looper {
   _renderLoopsTab() {
       const segs = this.looper.segments.segments;
       const note = makeElement('div', { className: 'lp-card-meta', style: { lineHeight: '1.4' } },
-        'Tip: Hover or click segments directly on the timeline to rename, tweak, or drag them to Script.'
+        'Click any segment to jump to it on the timeline & open its edit popover, or drag it into Script.'
       );
       const listEl = makeElement('div', { className: 'lp-list' });
 
@@ -1152,17 +1156,24 @@ class Looper {
             draggable: 'true',
             className: 'lp-card' + (seg.id === this.selectedLoopId ? ' selected' : ''),
             onclick: () => {
+              if (this.looper?.script?.isRunning && !this.looper.script.isPaused) {
+                this.looper.script.pause();
+              }
               this.selectedLoopId = seg.id;
               this.looper.segments.selectSegment(seg.id, { seek: true, play: false });
+              this.looper.timeline?.updateIndicatorPosition?.();
               this.looper.timeline?._showSegmentPopover?.(seg, { pin: true });
-              this._renderSidebar();
             }
           }, [
             makeElement('div', { className: 'lp-row' }, [
               makeElement('span', { className: 'lp-grip', title: 'Drag to Script' }, '⋮⋮'),
               makeElement('span', { className: 'lp-swatch', style: { background: seg.color } }),
               makeElement('span', { className: 'lp-card-name' }, seg.name || `Loop ${idx + 1}`),
-              makeElement('span', { className: 'lp-card-meta' }, `${Looper.formatTime(seg.start)}–${Looper.formatTime(seg.end)} ×${seg.repeatCount}`),
+              makeElement('span', {
+                className: 'lp-card-meta',
+                title: `${Looper.formatTime(seg.start)}–${Looper.formatTime(seg.end)} (${seg.duration.toFixed(2)}s)`,
+                style: { color: '#7dd3fc', whiteSpace: 'nowrap' }
+              }, `${seg.duration.toFixed(1)}s${seg.repeatCount > 1 ? ` ×${seg.repeatCount}` : ''}`),
               makeElement('button', {
                 className: 'lp-btn sm go', title: 'Add to Script',
                 onclick: (e) => {
@@ -1562,323 +1573,362 @@ class Looper {
       }
 
   _renderScriptCard(step, idx, engine, dropZone) {
-        const isRunningThis = engine.isRunning && engine.currentStepIndex === idx;
-        const isSel = step.id === this.selectedStepId;
+      const isRunningThis = engine.isRunning && engine.currentStepIndex === idx;
+      const isSel = step.id === this.selectedStepId;
 
-        const typeClsMap = {
-          segment: '',
-          wait: ' wait-card',
-          visibility: ' vis-card',
-          zoom: ' zoom-card',
-          speed: ' speed-card',
-          cue: ' cue-card'
-        };
+      const typeClsMap = {
+        segment: '',
+        wait: ' wait-card',
+        visibility: ' vis-card',
+        zoom: ' zoom-card',
+        speed: ' speed-card',
+        cue: ' cue-card'
+      };
 
-        const card = makeElement('div', {
-          draggable: 'true',
-          className: 'lp-card' + (typeClsMap[step.type] || '') + (isRunningThis ? ' running' : (isSel ? ' selected' : '')),
-          onclick: () => { this.selectedStepId = step.id; this._renderSidebar(); }
-        });
-
-        // Prevent drag hijacking when interacting with inputs/selects/buttons inside a card
-        card.addEventListener('mousedown', (e) => {
-          if (e.target.closest('input, select, textarea, button')) {
-            card.setAttribute('draggable', 'false');
-            const restore = () => {
-              if (card.isConnected) card.setAttribute('draggable', 'true');
-              window.removeEventListener('mouseup', restore);
-            };
-            window.addEventListener('mouseup', restore);
-          } else {
-            card.setAttribute('draggable', 'true');
-          }
-        });
-
-        card.addEventListener('dragstart', (e) => {
-          if (e.target && e.target !== card && e.target.closest('input, select, textarea, button')) {
-            e.preventDefault();
-            return;
-          }
-          this._draggingStepIndex = idx;
-          e.dataTransfer.setData('application/x-luno-looper-step-index', String(idx));
-          e.dataTransfer.setData('text/plain', String(idx));
-          e.dataTransfer.effectAllowed = 'move';
-          requestAnimationFrame(() => { if (card.isConnected) card.classList.add('dragging'); });
-        });
-
-        card.addEventListener('dragend', () => {
-          this._draggingStepIndex = null;
-          dropZone.classList.remove('drag-over');
-          dropZone.querySelectorAll('.dragging, .drop-before, .drop-after').forEach(el => {
-            el.classList.remove('dragging', 'drop-before', 'drop-after');
-          });
-        });
-
-        card.addEventListener('dragover', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.dataTransfer) {
-            e.dataTransfer.dropEffect = this._draggingStepIndex != null ? 'move' : 'copy';
-          }
-          dropZone.classList.remove('drag-over');
-          dropZone.querySelectorAll('.drop-before, .drop-after').forEach(el => {
-            if (el !== card) el.classList.remove('drop-before', 'drop-after');
-          });
-          if (this._draggingStepIndex === idx) {
-            card.classList.remove('drop-before', 'drop-after');
-            return;
-          }
-          const rect = card.getBoundingClientRect();
-          const isAfter = e.clientY > rect.top + rect.height * 0.5;
-          card.classList.toggle('drop-after', isAfter);
-          card.classList.toggle('drop-before', !isAfter);
-        });
-
-        card.addEventListener('dragleave', (e) => {
-          if (e.relatedTarget && card.contains(e.relatedTarget)) return;
-          card.classList.remove('drop-before', 'drop-after');
-        });
-
-        card.addEventListener('drop', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const rect = card.getBoundingClientRect();
-          const isAfter = e.clientY > rect.top + rect.height * 0.5;
-          dropZone.classList.remove('drag-over');
-          dropZone.querySelectorAll('.dragging, .drop-before, .drop-after').forEach(el => {
-            el.classList.remove('dragging', 'drop-before', 'drop-after');
-          });
-          this._handleDropIntoScript(e, isAfter ? idx + 1 : idx);
-        });
-
-        const livePill = makeElement('span', {
-          className: 'lp-live-pill',
-          style: { display: isRunningThis ? 'inline-flex' : 'none' }
-        }, isRunningThis ? '▶' : '');
-
-        this._scriptCardRefs.set(step.id, { card, livePill });
-
-        const playFromBtn = makeElement('button', {
-          className: 'lp-btn xs go',
-          title: 'Play script from here',
-          onclick: (e) => { e.stopPropagation(); engine.play(idx); }
-        }, '▶');
-
-        const dupBtn = makeElement('button', {
-          className: 'lp-btn xs',
-          title: 'Duplicate step',
-          onclick: (e) => {
-            e.stopPropagation();
-            const added = engine.addStep({ ...step, id: undefined }, idx + 1);
-            this.selectedStepId = added.id;
-          }
-        }, '⧉');
-
-        const delBtn = makeElement('button', {
-          className: 'lp-btn xs danger',
-          title: 'Remove step',
-          onclick: (e) => {
-            e.stopPropagation();
-            if (this.selectedStepId === step.id) this.selectedStepId = null;
-            engine.removeStep(step.id);
-          }
-        }, '✕');
-
-        const grip = makeElement('span', { className: 'lp-grip', title: 'Drag up/down to reorder' }, '⋮⋮');
-
-        if (step.type === 'wait') {
-          const secIn = makeElement('input', {
-            type: 'number', step: '0.5', min: '0', max: '300', className: 'lp-inline-num',
-            value: String(step.seconds),
-            onclick: (e) => e.stopPropagation(),
-            oninput: (e) => {
-              const v = parseFloat(e.target.value);
-              if (Number.isFinite(v)) {
-                step.seconds = Math.max(-30, Math.min(300, v));
-                if (this._scriptControls?.totalSecEl) {
-                  const t = this.computeScriptDurationSec();
-                  this._scriptControls.totalSecEl.textContent = t > 0 ? `· ⏱ ${t.toFixed(1)}s` : '';
-                }
+      const card = makeElement('div', {
+        draggable: 'true',
+        className: 'lp-card' + (typeClsMap[step.type] || '') + (isRunningThis ? ' running' : (isSel ? ' selected' : '')),
+        onclick: () => {
+          this.selectedStepId = step.id;
+          if (step.type === 'segment') {
+            const seg = engine.resolveStepSegment(step);
+            if (seg) {
+              if (engine.isRunning && !engine.isPaused) {
+                engine.pause();
               }
-            },
-            onchange: (e) => engine.updateStep(step.id, { seconds: parseFloat(e.target.value) })
-          });
-          const hideBtn = makeElement('button', {
-            className: 'lp-btn xs' + (step.hideVideo ? ' warn' : ''),
-            title: 'Toggle Blank screen vs Hold current frame during gap',
-            onclick: (e) => { e.stopPropagation(); engine.updateStep(step.id, { hideVideo: !step.hideVideo }); }
-          }, step.hideVideo ? '🙈 Blank' : '⏸ Hold');
-
-          card.append(
-            makeElement('div', { className: 'lp-row' }, [
-              grip,
-              makeElement('span', { className: 'lp-type-pill' }, step.seconds < 0 ? '⏩ Overlap' : '⏸ Gap'),
-              secIn,
-              makeElement('span', { className: 'lp-card-meta' }, 's'),
-              livePill,
-              makeElement('div', { className: 'lp-spacer' }),
-              hideBtn,
-              playFromBtn,
-              dupBtn,
-              delBtn
-            ])
-          );
-          return card;
-        }
-
-        if (step.type === 'visibility') {
-          const modeLabel = step.mode === 'hide' ? '🙈 Hide' : (step.mode === 'show' ? '👁 Show' : '⇄ Toggle');
-          const cycleBtn = makeElement('button', {
-            className: 'lp-btn xs purple',
-            title: 'Click to cycle Hide / Show / Toggle',
-            onclick: (e) => {
-              e.stopPropagation();
-              const order = ['hide', 'show', 'toggle'];
-              const next = order[(order.indexOf(step.mode) + 1) % order.length];
-              engine.updateStep(step.id, { mode: next });
+              this.selectedLoopId = seg.id;
+              this.looper.segments.selectSegment(seg.id, { seek: true, play: false });
+              this.looper.timeline?.updateIndicatorPosition?.();
+              this.looper.timeline?._showSegmentPopover?.(seg, { pin: true });
+              return;
             }
-          }, modeLabel);
-
-          const prevBtn = makeElement('button', {
-            className: 'lp-btn xs',
-            title: 'Preview visibility effect on stage',
-            onclick: (e) => { e.stopPropagation(); this.previewStep(step); }
-          }, '👁');
-
-          card.append(
-            makeElement('div', { className: 'lp-row' }, [
-              grip,
-              makeElement('span', { className: 'lp-type-pill' }, 'Visibility'),
-              cycleBtn,
-              makeElement('span', { className: 'lp-card-meta' }, `${step.fadeMs}ms`),
-              livePill,
-              makeElement('div', { className: 'lp-spacer' }),
-              prevBtn,
-              playFromBtn,
-              dupBtn,
-              delBtn
-            ])
-          );
-          return card;
-        }
-
-        if (step.type === 'zoom') {
-          const isReset = step.scale <= 1.01;
-          const pickBtn = makeElement('button', {
-            className: 'lp-btn xs emerald',
-            title: 'Pick target coordinate directly on video',
-            onclick: (e) => { e.stopPropagation(); this.selectedStepId = step.id; this.startZoomTargetPicker(step.id); }
-          }, '🎯');
-          const prevBtn = makeElement('button', {
-            className: 'lp-btn xs',
-            title: 'Preview zoom animation on stage',
-            onclick: (e) => { e.stopPropagation(); this.previewStep(step); }
-          }, '👁');
-
-          card.append(
-            makeElement('div', { className: 'lp-row' }, [
-              grip,
-              makeElement('span', { className: 'lp-type-pill' }, isReset ? '🔍 Reset' : `🔍 ${step.scale}×`),
-              makeElement('span', { className: 'lp-card-name', style: { fontSize: '11.5px', color: '#a7f3d0' } },
-                isReset ? 'Full View (1×)' : `@(${Math.round(step.x * 100)}%, ${Math.round(step.y * 100)}%)`
-              ),
-              livePill,
-              pickBtn,
-              prevBtn,
-              playFromBtn,
-              dupBtn,
-              delBtn
-            ])
-          );
-          return card;
-        }
-
-        if (step.type === 'speed') {
-          const rateSel = makeElement('select', {
-            className: 'lp-select',
-            style: { width: '68px', padding: '2px 4px', fontSize: '11px' },
-            onclick: (e) => e.stopPropagation(),
-            onchange: (e) => engine.updateStep(step.id, { rate: parseFloat(e.target.value) })
-          }, [0.5, 0.75, 1, 1.25, 1.5, 2].map(v => {
-            const opt = makeElement('option', { value: String(v) }, `${v}×`);
-            if (Math.abs(step.rate - v) < 0.01) opt.selected = true;
-            return opt;
-          }));
-          if (![0.5, 0.75, 1, 1.25, 1.5, 2].some(v => Math.abs(step.rate - v) < 0.01)) {
-            const customOpt = makeElement('option', { value: String(step.rate), selected: true }, `${step.rate}×`);
-            rateSel.appendChild(customOpt);
           }
-
-          card.append(
-            makeElement('div', { className: 'lp-row' }, [
-              grip,
-              makeElement('span', { className: 'lp-type-pill' }, '⚡ Speed'),
-              rateSel,
-              livePill,
-              makeElement('div', { className: 'lp-spacer' }),
-              playFromBtn,
-              dupBtn,
-              delBtn
-            ])
-          );
-          return card;
+          this._renderSidebar();
         }
+      });
 
-        if (step.type === 'cue') {
-          const plain = String(step.html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || 'HTML Cue';
-          card.append(
-            makeElement('div', { className: 'lp-row' }, [
-              grip,
-              makeElement('span', { className: 'lp-type-pill' }, '💬 Cue'),
-              makeElement('span', { className: 'lp-card-name', style: { fontSize: '11.5px', color: '#fbcfe8' } }, plain),
-              step.holdSec > 0 ? makeElement('span', { className: 'lp-card-meta' }, `${step.holdSec}s`) : null,
-              livePill,
-              makeElement('button', {
-                className: 'lp-btn xs',
-                title: 'Preview HTML cue',
-                onclick: (e) => { e.stopPropagation(); this.previewStep(step); }
-              }, '👁'),
-              playFromBtn,
-              dupBtn,
-              delBtn
-            ].filter(Boolean))
-          );
-          return card;
+      card.addEventListener('mousedown', (e) => {
+        if (e.target.closest('input, select, textarea, button')) {
+          card.setAttribute('draggable', 'false');
+          const restore = () => {
+            if (card.isConnected) card.setAttribute('draggable', 'true');
+            window.removeEventListener('mouseup', restore);
+          };
+          window.addEventListener('mouseup', restore);
+        } else {
+          card.setAttribute('draggable', 'true');
         }
+      });
 
-        // Default: SEGMENT card
-        const seg = engine.resolveStepSegment(step);
-        const label = seg?.name || step.loopName || 'Missing Segment';
-        const reps = step.repeats || seg?.repeatCount || 1;
-        const rate = step.playbackRate || seg?.playbackRate || 1;
+      card.addEventListener('dragstart', (e) => {
+        if (e.target && e.target !== card && e.target.closest('input, select, textarea, button')) {
+          e.preventDefault();
+          return;
+        }
+        this._draggingStepIndex = idx;
+        e.dataTransfer.setData('application/x-luno-looper-step-index', String(idx));
+        e.dataTransfer.setData('text/plain', String(idx));
+        e.dataTransfer.effectAllowed = 'move';
+        requestAnimationFrame(() => { if (card.isConnected) card.classList.add('dragging'); });
+      });
 
-        card.style.setProperty('--card-accent', seg?.color || '#00f2fe');
+      card.addEventListener('dragend', () => {
+        this._draggingStepIndex = null;
+        dropZone.classList.remove('drag-over');
+        dropZone.querySelectorAll('.dragging, .drop-before, .drop-after').forEach(el => {
+          el.classList.remove('dragging', 'drop-before', 'drop-after');
+        });
+      });
+
+      card.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = this._draggingStepIndex != null ? 'move' : 'copy';
+        }
+        dropZone.classList.remove('drag-over');
+        dropZone.querySelectorAll('.drop-before, .drop-after').forEach(el => {
+          if (el !== card) el.classList.remove('drop-before', 'drop-after');
+        });
+        if (this._draggingStepIndex === idx) {
+          card.classList.remove('drop-before', 'drop-after');
+          return;
+        }
+        const rect = card.getBoundingClientRect();
+        const isAfter = e.clientY > rect.top + rect.height * 0.5;
+        card.classList.toggle('drop-after', isAfter);
+        card.classList.toggle('drop-before', !isAfter);
+      });
+
+      card.addEventListener('dragleave', (e) => {
+        if (e.relatedTarget && card.contains(e.relatedTarget)) return;
+        card.classList.remove('drop-before', 'drop-after');
+      });
+
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = card.getBoundingClientRect();
+        const isAfter = e.clientY > rect.top + rect.height * 0.5;
+        dropZone.classList.remove('drag-over');
+        dropZone.querySelectorAll('.dragging, .drop-before, .drop-after').forEach(el => {
+          el.classList.remove('dragging', 'drop-before', 'drop-after');
+        });
+        this._handleDropIntoScript(e, isAfter ? idx + 1 : idx);
+      });
+
+      const livePill = makeElement('span', {
+        className: 'lp-live-pill',
+        style: { display: isRunningThis ? 'inline-flex' : 'none' }
+      }, isRunningThis ? '▶' : '');
+
+      this._scriptCardRefs.set(step.id, { card, livePill });
+
+      const playFromBtn = makeElement('button', {
+        className: 'lp-btn xs go',
+        title: 'Play script from here',
+        onclick: (e) => { e.stopPropagation(); engine.play(idx); }
+      }, '▶');
+
+      const dupBtn = makeElement('button', {
+        className: 'lp-btn xs',
+        title: 'Duplicate step',
+        onclick: (e) => {
+          e.stopPropagation();
+          const added = engine.addStep({ ...step, id: undefined }, idx + 1);
+          this.selectedStepId = added.id;
+        }
+      }, '⧉');
+
+      const delBtn = makeElement('button', {
+        className: 'lp-btn xs danger',
+        title: 'Remove step',
+        onclick: (e) => {
+          e.stopPropagation();
+          if (this.selectedStepId === step.id) this.selectedStepId = null;
+          engine.removeStep(step.id);
+        }
+      }, '✕');
+
+      const grip = makeElement('span', { className: 'lp-grip', title: 'Drag up/down to reorder' }, '⋮⋮');
+      const stepNum = makeElement('span', {
+        style: {
+          fontFamily: 'ui-monospace, monospace',
+          fontSize: '10px',
+          fontWeight: '700',
+          color: '#64748b',
+          minWidth: '14px',
+          textAlign: 'right',
+          flexShrink: '0'
+        }
+      }, `${idx + 1}.`);
+
+      if (step.type === 'wait') {
+        const secIn = makeElement('input', {
+          type: 'number', step: '0.5', min: '0', max: '300', className: 'lp-inline-num',
+          value: String(step.seconds),
+          onclick: (e) => e.stopPropagation(),
+          oninput: (e) => {
+            const v = parseFloat(e.target.value);
+            if (Number.isFinite(v)) {
+              step.seconds = Math.max(-30, Math.min(300, v));
+              if (this._scriptControls?.totalSecEl) {
+                const t = this.computeScriptDurationSec();
+                this._scriptControls.totalSecEl.textContent = t > 0 ? `· ⏱ ${t.toFixed(1)}s` : '';
+              }
+            }
+          },
+          onchange: (e) => engine.updateStep(step.id, { seconds: parseFloat(e.target.value) })
+        });
+        const hideBtn = makeElement('button', {
+          className: 'lp-btn xs' + (step.hideVideo ? ' warn' : ''),
+          title: 'Toggle Blank screen vs Hold current frame during gap',
+          onclick: (e) => { e.stopPropagation(); engine.updateStep(step.id, { hideVideo: !step.hideVideo }); }
+        }, step.hideVideo ? '🙈 Blank' : '⏸ Hold');
+
         card.append(
           makeElement('div', { className: 'lp-row' }, [
             grip,
-            makeElement('span', { className: 'lp-swatch', style: { background: seg?.color || '#64748b' } }),
-            makeElement('span', { className: 'lp-card-name' }, label),
-            makeElement('span', { className: 'lp-card-meta' }, `×${reps}${rate !== 1 ? ` @${rate}×` : ''}`),
+            stepNum,
+            makeElement('span', { className: 'lp-type-pill' }, step.seconds < 0 ? '⏩ Overlap' : '⏸ Gap'),
+            secIn,
+            makeElement('span', { className: 'lp-card-meta' }, 's'),
             livePill,
-            makeElement('div', { className: 'lp-card-actions' }, [
-              makeElement('button', {
-                className: 'lp-btn xs warn',
-                title: 'Insert a 2s blank gap right after this segment',
-                onclick: (e) => {
-                  e.stopPropagation();
-                  const added = engine.addWaitStep(2, { hideVideo: true }, idx + 1);
-                  this.selectedStepId = added.id;
-                }
-              }, '+Gap'),
-              playFromBtn,
-              dupBtn,
-              delBtn
-            ])
+            makeElement('div', { className: 'lp-spacer' }),
+            hideBtn,
+            playFromBtn,
+            dupBtn,
+            delBtn
           ])
         );
         return card;
       }
 
+      if (step.type === 'visibility') {
+        const modeLabel = step.mode === 'hide' ? '🙈 Hide' : (step.mode === 'show' ? '👁 Show' : '⇄ Toggle');
+        const cycleBtn = makeElement('button', {
+          className: 'lp-btn xs purple',
+          title: 'Click to cycle Hide / Show / Toggle',
+          onclick: (e) => {
+            e.stopPropagation();
+            const order = ['hide', 'show', 'toggle'];
+            const next = order[(order.indexOf(step.mode) + 1) % order.length];
+            engine.updateStep(step.id, { mode: next });
+          }
+        }, modeLabel);
+
+        const prevBtn = makeElement('button', {
+          className: 'lp-btn xs',
+          title: 'Preview visibility effect on stage',
+          onclick: (e) => { e.stopPropagation(); this.previewStep(step); }
+        }, '👁');
+
+        card.append(
+          makeElement('div', { className: 'lp-row' }, [
+            grip,
+            stepNum,
+            makeElement('span', { className: 'lp-type-pill' }, 'Visibility'),
+            cycleBtn,
+            makeElement('span', { className: 'lp-card-meta' }, `${step.fadeMs}ms`),
+            livePill,
+            makeElement('div', { className: 'lp-spacer' }),
+            prevBtn,
+            playFromBtn,
+            dupBtn,
+            delBtn
+          ])
+        );
+        return card;
+      }
+
+      if (step.type === 'zoom') {
+        const isReset = step.scale <= 1.01;
+        const pickBtn = makeElement('button', {
+          className: 'lp-btn xs emerald',
+          title: 'Pick target coordinate directly on video',
+          onclick: (e) => { e.stopPropagation(); this.selectedStepId = step.id; this.startZoomTargetPicker(step.id); }
+        }, '🎯');
+        const prevBtn = makeElement('button', {
+          className: 'lp-btn xs',
+          title: 'Preview zoom animation on stage',
+          onclick: (e) => { e.stopPropagation(); this.previewStep(step); }
+        }, '👁');
+
+        card.append(
+          makeElement('div', { className: 'lp-row' }, [
+            grip,
+            stepNum,
+            makeElement('span', { className: 'lp-type-pill' }, isReset ? '🔍 Reset' : `🔍 ${step.scale}×`),
+            makeElement('span', { className: 'lp-card-name', style: { fontSize: '11.5px', color: '#a7f3d0' } },
+              isReset ? 'Full View (1×)' : `@(${Math.round(step.x * 100)}%, ${Math.round(step.y * 100)}%)`
+            ),
+            livePill,
+            pickBtn,
+            prevBtn,
+            playFromBtn,
+            dupBtn,
+            delBtn
+          ])
+        );
+        return card;
+      }
+
+      if (step.type === 'speed') {
+        const rateSel = makeElement('select', {
+          className: 'lp-select',
+          style: { width: '68px', padding: '2px 4px', fontSize: '11px' },
+          onclick: (e) => e.stopPropagation(),
+          onchange: (e) => engine.updateStep(step.id, { rate: parseFloat(e.target.value) })
+        }, [0.5, 0.75, 1, 1.25, 1.5, 2].map(v => {
+          const opt = makeElement('option', { value: String(v) }, `${v}×`);
+          if (Math.abs(step.rate - v) < 0.01) opt.selected = true;
+          return opt;
+        }));
+        if (![0.5, 0.75, 1, 1.25, 1.5, 2].some(v => Math.abs(step.rate - v) < 0.01)) {
+          const customOpt = makeElement('option', { value: String(step.rate), selected: true }, `${step.rate}×`);
+          rateSel.appendChild(customOpt);
+        }
+
+        card.append(
+          makeElement('div', { className: 'lp-row' }, [
+            grip,
+            stepNum,
+            makeElement('span', { className: 'lp-type-pill' }, '⚡ Speed'),
+            rateSel,
+            livePill,
+            makeElement('div', { className: 'lp-spacer' }),
+            playFromBtn,
+            dupBtn,
+            delBtn
+          ])
+        );
+        return card;
+      }
+
+      if (step.type === 'cue') {
+        const plain = String(step.html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || 'HTML Cue';
+        card.append(
+          makeElement('div', { className: 'lp-row' }, [
+            grip,
+            stepNum,
+            makeElement('span', { className: 'lp-type-pill' }, '💬 Cue'),
+            makeElement('span', { className: 'lp-card-name', style: { fontSize: '11.5px', color: '#fbcfe8' } }, plain),
+            step.holdSec > 0 ? makeElement('span', { className: 'lp-card-meta' }, `${step.holdSec}s`) : null,
+            livePill,
+            makeElement('button', {
+              className: 'lp-btn xs',
+              title: 'Preview HTML cue',
+              onclick: (e) => { e.stopPropagation(); this.previewStep(step); }
+            }, '👁'),
+            playFromBtn,
+            dupBtn,
+            delBtn
+          ].filter(Boolean))
+        );
+        return card;
+      }
+
+      // Default: SEGMENT card
+      const seg = engine.resolveStepSegment(step);
+      const label = seg?.name || step.loopName || 'Missing Segment';
+      const reps = step.repeats || seg?.repeatCount || 1;
+      const rate = step.playbackRate || seg?.playbackRate || 1;
+      const durSec = seg ? seg.duration : 0;
+      const effSec = seg ? (durSec * reps) / Math.max(0.25, rate) : 0;
+      const metaText = seg
+        ? `${durSec.toFixed(1)}s${reps > 1 ? ` ×${reps}` : ''}${rate !== 1 ? ` @${rate}×` : ''}`
+        : 'missing';
+      const metaTitle = seg
+        ? `${Looper.formatTime(seg.start)}–${Looper.formatTime(seg.end)} · ${durSec.toFixed(2)}s each (${effSec.toFixed(1)}s total)`
+        : 'Segment not found on timeline';
+
+      card.style.setProperty('--card-accent', seg?.color || '#00f2fe');
+      card.append(
+        makeElement('div', { className: 'lp-row' }, [
+          grip,
+          stepNum,
+          makeElement('span', { className: 'lp-swatch', style: { background: seg?.color || '#64748b' } }),
+          makeElement('span', { className: 'lp-card-name', title: label }, label),
+          makeElement('span', { className: 'lp-card-meta', title: metaTitle, style: { color: seg ? '#7dd3fc' : '#fca5a5', whiteSpace: 'nowrap' } }, metaText),
+          livePill,
+          makeElement('div', { className: 'lp-card-actions' }, [
+            makeElement('button', {
+              className: 'lp-btn xs warn',
+              title: 'Insert a 2s blank gap right after this segment',
+              onclick: (e) => {
+                e.stopPropagation();
+                const added = engine.addWaitStep(2, { hideVideo: true }, idx + 1);
+                this.selectedStepId = added.id;
+              }
+            }, '+Gap'),
+            playFromBtn,
+            dupBtn,
+            delBtn
+          ])
+        ])
+      );
+      return card;
+    }
   _renderStepInspector(selStep, engine, segs) {
         const meta = LoopScriptEngine.STEP_TYPES[selStep.type] || LoopScriptEngine.STEP_TYPES.segment;
         const box = makeElement('div', {

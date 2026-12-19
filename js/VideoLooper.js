@@ -180,43 +180,47 @@ class VideoLooper {
   }
 
   setupKeystrokes() {
-    LooperKeystrokeHandler.addHandler('loop', () => this.segments.addSegment());
-    LooperKeystrokeHandler.addHandler('pause', () => this.video.toggleLoopPause());
-    LooperKeystrokeHandler.addHandler({ name: 'Play/Pause', key: ' ' }, () => {
-      const vid = this.video.currentVideo;
-      if (vid) {
-        if (vid.paused) vid.play();
-        else vid.pause();
+      LooperKeystrokeHandler.addHandler('loop', () => this.segments.addSegment());
+      LooperKeystrokeHandler.addHandler('pause', () => this.video.toggleLoopPause());
+      LooperKeystrokeHandler.addHandler({ name: 'Play/Pause', key: ' ' }, () => {
+        if (this.script?.isRunning) {
+          if (this.script.isPaused) this.script.resume();
+          else this.script.pause();
+          return;
+        }
+        const vid = this.video.currentVideo;
+        if (vid) {
+          if (vid.paused) vid.play();
+          else vid.pause();
+        }
+      });
+      if (!this.options.embedded) {
+        LooperKeystrokeHandler.addHandler({ name: 'Full Screen (Theater)', key: 'f' }, () => this.toggleTheaterMode());
+        LooperKeystrokeHandler.addHandler({ name: 'Expand', key: 'e' }, () => this.toggleExpandVideo());
       }
-    });
-    if (!this.options.embedded) {
-      LooperKeystrokeHandler.addHandler({ name: 'Full Screen (Theater)', key: 'f' }, () => this.toggleTheaterMode());
-      LooperKeystrokeHandler.addHandler({ name: 'Expand', key: 'e' }, () => this.toggleExpandVideo());
+      LooperKeystrokeHandler.addHandler({ name: 'Volume Up', key: 'arrowup', suppressPopup: true }, () => this.nudgeVolume(+1));
+      LooperKeystrokeHandler.addHandler({ name: 'Volume Down', key: 'arrowdown', suppressPopup: true }, () => this.nudgeVolume(-1));
+      LooperKeystrokeHandler.addHandler({ name: 'Frame Back', key: 'arrowleft', suppressPopup: true }, () => this.stepFrame(-1));
+      LooperKeystrokeHandler.addHandler({ name: 'Frame Fwd', key: 'arrowright', suppressPopup: true }, () => this.stepFrame(+1));
+      LooperKeystrokeHandler.addHandler({ name: 'Volume', key: 'v' }, () => this.enterVolumeMode());
+      LooperKeystrokeHandler.addHandler({ name: 'Trim Loop', key: 't' }, () => this.trimSegment());
+      LooperKeystrokeHandler.addHandler({ name: 'Scrub Back <<', key: 'q', suppressPopup: true }, () => this.video.scrub(-2 / 30));
+      LooperKeystrokeHandler.addHandler({ name: 'Scrub Fwd >', key: 'r', suppressPopup: true }, () => this.video.scrub(1 / 30));
+      LooperKeystrokeHandler.addHandler({ name: 'Kill (End & Mute)', key: 'k' }, () => this.jumpToEndAndMute());
+      LooperKeystrokeHandler.addHandler('wider', () => this.segments.modifyCurrentDuration(1.5));
+      LooperKeystrokeHandler.addHandler('narrower', () => this.segments.modifyCurrentDuration(1 / 1.5));
+      LooperKeystrokeHandler.addHandler('clear', () => this.segments.clearCurrent());
+      if (!this.options.embedded) {
+        LooperKeystrokeHandler.addHandler('show', () => this.timeline.toggleShow());
+      }
+      LooperKeystrokeHandler.addHandler('jump', () => this.segments.jumpToNext());
+      LooperKeystrokeHandler.addHandler('dump', () => this.dumpState('Manual Dump'));
+      LooperKeystrokeHandler.addHandler({ name: 'Set Repeat Count', key: '0-9' }, (event) => {
+        let count = parseInt(event.key, 10);
+        if (count === 0) count = 10;
+        this.segments.setRepeatCount(count);
+      });
     }
-    LooperKeystrokeHandler.addHandler({ name: 'Volume Up', key: 'arrowup', suppressPopup: true }, () => this.nudgeVolume(+1));
-    LooperKeystrokeHandler.addHandler({ name: 'Volume Down', key: 'arrowdown', suppressPopup: true }, () => this.nudgeVolume(-1));
-    LooperKeystrokeHandler.addHandler({ name: 'Frame Back', key: 'arrowleft', suppressPopup: true }, () => this.stepFrame(-1));
-    LooperKeystrokeHandler.addHandler({ name: 'Frame Fwd', key: 'arrowright', suppressPopup: true }, () => this.stepFrame(+1));
-    LooperKeystrokeHandler.addHandler({ name: 'Volume', key: 'v' }, () => this.enterVolumeMode());
-    LooperKeystrokeHandler.addHandler({ name: 'Trim Loop', key: 't' }, () => this.trimSegment());
-    LooperKeystrokeHandler.addHandler({ name: 'Scrub Back <<', key: 'q', suppressPopup: true }, () => this.video.scrub(-2 / 30));
-    LooperKeystrokeHandler.addHandler({ name: 'Scrub Fwd >', key: 'r', suppressPopup: true }, () => this.video.scrub(1 / 30));
-    LooperKeystrokeHandler.addHandler({ name: 'Kill (End & Mute)', key: 'k' }, () => this.jumpToEndAndMute());
-    LooperKeystrokeHandler.addHandler('wider', () => this.segments.modifyCurrentDuration(1.5));
-    LooperKeystrokeHandler.addHandler('narrower', () => this.segments.modifyCurrentDuration(1 / 1.5));
-    LooperKeystrokeHandler.addHandler('clear', () => this.segments.clearCurrent());
-    if (!this.options.embedded) {
-      LooperKeystrokeHandler.addHandler('show', () => this.timeline.toggleShow());
-    }
-    LooperKeystrokeHandler.addHandler('jump', () => this.segments.jumpToNext());
-    LooperKeystrokeHandler.addHandler('dump', () => this.dumpState('Manual Dump'));
-    LooperKeystrokeHandler.addHandler({ name: 'Set Repeat Count', key: '0-9' }, (event) => {
-      let count = parseInt(event.key, 10);
-      if (count === 0) count = 10;
-      this.segments.setRepeatCount(count);
-    });
-  }
-
   enterVolumeMode() {
     if (!this.video.currentVideo) {
       this.showInfo('No video loaded.', 2000);

@@ -41,30 +41,35 @@ class LoopScriptEngine {
   }
 
   constructor(app, opts = {}) {
-    this.app = app || null;
-    this.steps = [];
-    this.loopScript = Boolean(opts.loopScript);
-    this.isRunning = false;
-    this.isPaused = false;
-    this.isWaitingGap = false;
-    this.hideVideoActive = false;
-    this.currentStepIndex = -1;
-    this.currentRepeatIndex = 0;
-    this.gapRemainingSec = 0;
-    this._pendingStartOffset = 0;
-    this._instantChainCount = 0;
+      this.app = app || null;
+      this.steps = [];
+      this.loopScript = Boolean(opts.loopScript);
+      this.isRunning = false;
+      this.isPaused = false;
+      this.isWaitingGap = false;
+      this.hideVideoActive = false;
+      this.currentStepIndex = -1;
+      this.currentRepeatIndex = 0;
+      this.gapRemainingSec = 0;
+      this._pendingStartOffset = 0;
+      this._instantChainCount = 0;
 
-    this.visualState = LoopScriptEngine.getDefaultVisualState();
-    this._mutedByVisibility = false;
+      this._seekInFlight = false;
+      this._seekTargetTime = null;
+      this._seekGuardUntil = 0;
+      this._seekRetries = 0;
+      this._seekedCleanup = null;
 
-    this._gapTimer = null;
-    this._gapTickInterval = null;
-    this._gapStartedAt = 0;
-    this._gapTotalMs = 0;
-    this._chainTimeout = null;
-    this._listeners = new Set();
-  }
+      this.visualState = LoopScriptEngine.getDefaultVisualState();
+      this._mutedByVisibility = false;
 
+      this._gapTimer = null;
+      this._gapTickInterval = null;
+      this._gapStartedAt = 0;
+      this._gapTotalMs = 0;
+      this._chainTimeout = null;
+      this._listeners = new Set();
+    }
   onEvent(fn) {
     if (typeof fn === 'function') this._listeners.add(fn);
     return () => this._listeners.delete(fn);
@@ -180,16 +185,21 @@ class LoopScriptEngine {
   }
 
   addStep(stepOpts = {}, insertAt = null) {
-    const step = this._normalizeStep(stepOpts);
-    if (typeof insertAt === 'number' && insertAt >= 0 && insertAt <= this.steps.length) {
-      this.steps.splice(insertAt, 0, step);
-    } else {
-      this.steps.push(step);
+      const activeStep = (this.currentStepIndex >= 0 && this.currentStepIndex < this.steps.length)
+        ? this.steps[this.currentStepIndex]
+        : null;
+      const step = this._normalizeStep(stepOpts);
+      if (typeof insertAt === 'number' && insertAt >= 0 && insertAt <= this.steps.length) {
+        this.steps.splice(insertAt, 0, step);
+      } else {
+        this.steps.push(step);
+      }
+      if (activeStep) {
+        this.currentStepIndex = this.steps.indexOf(activeStep);
+      }
+      this._emit('stepsChanged', { action: 'add', steps: this.steps, step });
+      return step;
     }
-    this._emit('stepsChanged', { steps: this.steps, step });
-    return step;
-  }
-
   addWaitStep(seconds = 3, opts = {}, insertAt = null) {
     return this.addStep({
       type: 'wait',
@@ -200,80 +210,92 @@ class LoopScriptEngine {
   }
 
   updateStep(id, patch = {}) {
-    const step = this.steps.find(s => s.id === id);
-    if (!step) return null;
+      const step = this.steps.find(s => s.id === id);
+      if (!step) return null;
 
-    if (step.type === 'wait') {
-      if (patch.seconds !== undefined) step.seconds = this._clampNum(patch.seconds, -30, 300, step.seconds);
-      if (patch.hideVideo !== undefined) step.hideVideo = Boolean(patch.hideVideo);
-      if (patch.html !== undefined) step.html = String(patch.html || '');
-    } else if (step.type === 'visibility') {
-      if (['hide', 'show', 'toggle'].includes(patch.mode)) step.mode = patch.mode;
-      if (patch.fadeMs !== undefined) step.fadeMs = Math.round(this._clampNum(patch.fadeMs, 0, 3000, step.fadeMs));
-      if (patch.muteAudio !== undefined) step.muteAudio = Boolean(patch.muteAudio);
-      if (patch.html !== undefined) step.html = String(patch.html || '');
-    } else if (step.type === 'zoom') {
-      if (patch.scale !== undefined) step.scale = Number(this._clampNum(patch.scale, 1, 6, step.scale).toFixed(2));
-      if (patch.x !== undefined) step.x = Number(this._clampNum(patch.x, 0, 1, step.x).toFixed(4));
-      if (patch.y !== undefined) step.y = Number(this._clampNum(patch.y, 0, 1, step.y).toFixed(4));
-      if (patch.durationMs !== undefined) step.durationMs = Math.round(this._clampNum(patch.durationMs, 0, 5000, step.durationMs));
-      if (typeof patch.easing === 'string' && patch.easing.trim()) step.easing = patch.easing.trim();
-      if (patch.waitForAnim !== undefined) step.waitForAnim = Boolean(patch.waitForAnim);
-      if (patch.html !== undefined) step.html = String(patch.html || '');
-    } else if (step.type === 'speed') {
-      if (patch.rate !== undefined) step.rate = Number(this._clampNum(patch.rate, 0.25, 2.5, step.rate).toFixed(2));
-      if (patch.html !== undefined) step.html = String(patch.html || '');
-    } else if (step.type === 'cue') {
-      if (patch.holdSec !== undefined) step.holdSec = Number(this._clampNum(patch.holdSec, 0, 120, step.holdSec).toFixed(2));
-      if (patch.html !== undefined) step.html = String(patch.html || '');
-    } else {
-      if (patch.loopId !== undefined) step.loopId = patch.loopId || null;
-      if (patch.loopName !== undefined) step.loopName = String(patch.loopName || '').trim();
-      if (patch.repeats !== undefined) {
-        step.repeats = (patch.repeats === null || patch.repeats === '')
-          ? null
-          : Math.max(1, Math.min(99, parseInt(patch.repeats, 10) || 1));
+      if (step.type === 'wait') {
+        if (patch.seconds !== undefined) step.seconds = this._clampNum(patch.seconds, -30, 300, step.seconds);
+        if (patch.hideVideo !== undefined) step.hideVideo = Boolean(patch.hideVideo);
+        if (patch.html !== undefined) step.html = String(patch.html || '');
+      } else if (step.type === 'visibility') {
+        if (['hide', 'show', 'toggle'].includes(patch.mode)) step.mode = patch.mode;
+        if (patch.fadeMs !== undefined) step.fadeMs = Math.round(this._clampNum(patch.fadeMs, 0, 3000, step.fadeMs));
+        if (patch.muteAudio !== undefined) step.muteAudio = Boolean(patch.muteAudio);
+        if (patch.html !== undefined) step.html = String(patch.html || '');
+      } else if (step.type === 'zoom') {
+        if (patch.scale !== undefined) step.scale = Number(this._clampNum(patch.scale, 1, 6, step.scale).toFixed(2));
+        if (patch.x !== undefined) step.x = Number(this._clampNum(patch.x, 0, 1, step.x).toFixed(4));
+        if (patch.y !== undefined) step.y = Number(this._clampNum(patch.y, 0, 1, step.y).toFixed(4));
+        if (patch.durationMs !== undefined) step.durationMs = Math.round(this._clampNum(patch.durationMs, 0, 5000, step.durationMs));
+        if (typeof patch.easing === 'string' && patch.easing.trim()) step.easing = patch.easing.trim();
+        if (patch.waitForAnim !== undefined) step.waitForAnim = Boolean(patch.waitForAnim);
+        if (patch.html !== undefined) step.html = String(patch.html || '');
+      } else if (step.type === 'speed') {
+        if (patch.rate !== undefined) step.rate = Number(this._clampNum(patch.rate, 0.25, 2.5, step.rate).toFixed(2));
+        if (patch.html !== undefined) step.html = String(patch.html || '');
+      } else if (step.type === 'cue') {
+        if (patch.holdSec !== undefined) step.holdSec = Number(this._clampNum(patch.holdSec, 0, 120, step.holdSec).toFixed(2));
+        if (patch.html !== undefined) step.html = String(patch.html || '');
+      } else {
+        if (patch.loopId !== undefined) step.loopId = patch.loopId || null;
+        if (patch.loopName !== undefined) step.loopName = String(patch.loopName || '').trim();
+        if (patch.repeats !== undefined) {
+          step.repeats = (patch.repeats === null || patch.repeats === '')
+            ? null
+            : Math.max(1, Math.min(99, parseInt(patch.repeats, 10) || 1));
+        }
+        if (patch.delayAfter !== undefined) step.delayAfter = Math.max(0, Number(patch.delayAfter) || 0);
+        if (patch.playbackRate !== undefined) {
+          step.playbackRate = (patch.playbackRate === null || patch.playbackRate === '')
+            ? null
+            : this._clampNum(patch.playbackRate, 0.25, 2.5, 1);
+        }
+        if (patch.html !== undefined) step.html = String(patch.html || '');
       }
-      if (patch.delayAfter !== undefined) step.delayAfter = Math.max(0, Number(patch.delayAfter) || 0);
-      if (patch.playbackRate !== undefined) {
-        step.playbackRate = (patch.playbackRate === null || patch.playbackRate === '')
-          ? null
-          : this._clampNum(patch.playbackRate, 0.25, 2.5, 1);
-      }
-      if (patch.html !== undefined) step.html = String(patch.html || '');
+
+      this._emit('stepsChanged', { action: 'update', steps: this.steps, step });
+      return step;
     }
-
-    this._emit('stepsChanged', { steps: this.steps, step });
-    return step;
-  }
 
   removeStep(id) {
-    const idx = this.steps.findIndex(s => s.id === id);
-    if (idx === -1) return false;
-    this.steps.splice(idx, 1);
-    if (this.currentStepIndex >= this.steps.length) {
-      this.currentStepIndex = this.steps.length - 1;
+      const idx = this.steps.findIndex(s => s.id === id);
+      if (idx === -1) return false;
+      const activeStep = (this.currentStepIndex >= 0 && this.currentStepIndex < this.steps.length)
+        ? this.steps[this.currentStepIndex]
+        : null;
+      const removedActive = Boolean(activeStep && activeStep.id === id);
+      this.steps.splice(idx, 1);
+      if (removedActive) {
+        this.currentStepIndex = Math.min(idx, this.steps.length - 1);
+      } else if (activeStep) {
+        this.currentStepIndex = this.steps.indexOf(activeStep);
+      } else if (this.currentStepIndex >= this.steps.length) {
+        this.currentStepIndex = this.steps.length - 1;
+      }
+      this._emit('stepsChanged', { action: 'remove', steps: this.steps });
+      return true;
     }
-    this._emit('stepsChanged', { steps: this.steps });
-    return true;
-  }
 
   moveStep(fromIdx, toIdx) {
-    if (fromIdx < 0 || fromIdx >= this.steps.length) return false;
-    if (toIdx < 0 || toIdx >= this.steps.length || fromIdx === toIdx) return false;
-    const [item] = this.steps.splice(fromIdx, 1);
-    this.steps.splice(toIdx, 0, item);
-    if (this.currentStepIndex === fromIdx) this.currentStepIndex = toIdx;
-    this._emit('stepsChanged', { steps: this.steps });
-    return true;
-  }
+      if (fromIdx < 0 || fromIdx >= this.steps.length) return false;
+      if (toIdx < 0 || toIdx >= this.steps.length || fromIdx === toIdx) return false;
+      const activeStep = (this.currentStepIndex >= 0 && this.currentStepIndex < this.steps.length)
+        ? this.steps[this.currentStepIndex]
+        : null;
+      const [item] = this.steps.splice(fromIdx, 1);
+      this.steps.splice(toIdx, 0, item);
+      if (activeStep) {
+        this.currentStepIndex = this.steps.indexOf(activeStep);
+      }
+      this._emit('stepsChanged', { action: 'move', steps: this.steps, fromIdx, toIdx });
+      return true;
+    }
 
   clearSteps() {
-    this.stop();
-    this.steps = [];
-    this._emit('stepsChanged', { steps: this.steps });
-  }
-
+      this.stop();
+      this.steps = [];
+      this._emit('stepsChanged', { action: 'clear', steps: this.steps });
+    }
   resolveStepSegment(step) {
     if (!step || step.type !== 'segment' || !this.app?.segments) return null;
     if (step.loopId) {
@@ -436,6 +458,7 @@ class LoopScriptEngine {
   stop(opts = {}) {
       const wasRunning = this.isRunning;
       this._clearGapTimers();
+      this._clearSeekGuard();
       this.isRunning = false;
       this.isPaused = false;
       this.isWaitingGap = false;
@@ -443,8 +466,6 @@ class LoopScriptEngine {
       this.gapRemainingSec = 0;
       this._pendingStartOffset = 0;
       this._instantChainCount = 0;
-      this._seekGuardUntil = 0;
-      this._seekTargetTime = null;
       this.currentStepIndex = -1;
       this.currentRepeatIndex = 0;
 
@@ -462,11 +483,10 @@ class LoopScriptEngine {
 
   jumpToStep(index) {
       this._clearGapTimers();
+      this._clearSeekGuard();
       this.isWaitingGap = false;
       this.hideVideoActive = false;
       this.gapRemainingSec = 0;
-      this._seekGuardUntil = 0;
-      this._seekTargetTime = null;
 
       if (index < 0 || index >= this.steps.length) {
         this.stop({ pauseVideo: true, silentStop: true });
@@ -571,9 +591,7 @@ class LoopScriptEngine {
       const video = this.app?.video?.currentVideo;
       if (video) {
         try { video.playbackRate = rate; } catch (_) {}
-        this._seekTargetTime = startAt;
-        this._seekGuardUntil = Date.now() + 240;
-        video.currentTime = startAt;
+        this._seekVideo(video, startAt);
         if (!this.isPaused) {
           try { video.play(); } catch (_) {}
         }
@@ -624,21 +642,34 @@ class LoopScriptEngine {
       if (video?.seeking) return false;
 
       const { step, segment, totalRepeats } = info;
-      if (this._seekGuardUntil && Date.now() < this._seekGuardUntil) {
-        const tol = Math.max(0.25, Math.min(0.6, segment.duration * 0.45));
-        if (this._seekTargetTime != null && Math.abs(currentTime - this._seekTargetTime) > tol) {
+      const target = this._seekTargetTime;
+
+      if (this._seekInFlight) {
+        const landedInSegment =
+          currentTime >= Math.max(0, segment.times[0] - 0.35) &&
+          currentTime < segment.times[1] - 0.03;
+        if (landedInSegment) {
+          this._clearSeekGuard();
+        } else if (Date.now() < this._seekGuardUntil) {
           return false;
+        } else if (video && target != null && this._seekRetries < 1) {
+          this._seekRetries++;
+          this._seekGuardUntil = Date.now() + 1500;
+          video.currentTime = target;
+          return false;
+        } else {
+          this._clearSeekGuard();
         }
-        this._seekGuardUntil = 0;
       }
 
       if (currentTime >= segment.times[1] - 0.015) {
         if (this.currentRepeatIndex + 1 < totalRepeats) {
           this.currentRepeatIndex++;
           if (video) {
-            this._seekTargetTime = segment.times[0];
-            this._seekGuardUntil = Date.now() + 240;
-            video.currentTime = segment.times[0];
+            this._seekVideo(video, segment.times[0]);
+            if (!this.isPaused && video.paused) {
+              try { video.play(); } catch (_) {}
+            }
           }
           this._emit('repeat', { info: this.getActiveStepInfo() });
           return true;
@@ -657,7 +688,6 @@ class LoopScriptEngine {
       }
       return false;
     }
-
   _advanceAfterStep() {
       if (!this.isRunning) return false;
       const nextIdx = this.currentStepIndex + 1;
@@ -898,24 +928,66 @@ class LoopScriptEngine {
   }
 
   loadJSON(data) {
-    this.stop();
-    this.steps = [];
-    if (!data) {
-      this._emit('stepsChanged', { steps: this.steps });
+      this.stop();
+      this.steps = [];
+      if (!data) {
+        this._emit('stepsChanged', { action: 'load', steps: this.steps });
+        return this.steps;
+      }
+      const list = Array.isArray(data) ? data : (Array.isArray(data.steps) ? data.steps : []);
+      if (!Array.isArray(data) && typeof data.loopScript === 'boolean') {
+        this.loopScript = data.loopScript;
+      }
+      list.forEach(item => this.addStep(item));
       return this.steps;
     }
-    const list = Array.isArray(data) ? data : (Array.isArray(data.steps) ? data.steps : []);
-    if (!Array.isArray(data) && typeof data.loopScript === 'boolean') {
-      this.loopScript = data.loopScript;
-    }
-    list.forEach(item => this.addStep(item));
-    return this.steps;
-  }
-
   destroy() {
     this.stop();
     this._listeners.clear();
   }
+
+  _clearSeekGuard() {
+      this._seekInFlight = false;
+      this._seekTargetTime = null;
+      this._seekGuardUntil = 0;
+      this._seekRetries = 0;
+      if (this._seekedCleanup) {
+        try { this._seekedCleanup(); } catch (_) {}
+        this._seekedCleanup = null;
+      }
+    }
+
+  _seekVideo(video, startAt) {
+      this._clearSeekGuard();
+      if (!video) return;
+
+      const alreadyAtTarget = Math.abs((video.currentTime || 0) - startAt) < 0.04;
+      this._seekTargetTime = startAt;
+      this._seekRetries = 0;
+
+      if (!alreadyAtTarget) {
+        this._seekInFlight = true;
+        this._seekGuardUntil = Date.now() + 2000;
+        const realEl = video._realElement || null;
+        if (realEl && typeof realEl.addEventListener === 'function' && video.isNative) {
+          const onSeeked = () => {
+            this._seekInFlight = false;
+            this._seekGuardUntil = 0;
+            if (this._seekedCleanup) {
+              const fn = this._seekedCleanup;
+              this._seekedCleanup = null;
+              fn();
+            }
+          };
+          realEl.addEventListener('seeked', onSeeked, { once: true });
+          this._seekedCleanup = () => {
+            try { realEl.removeEventListener('seeked', onSeeked); } catch (_) {}
+          };
+        }
+      }
+
+      video.currentTime = startAt;
+    }
 }
 
 globalThis.LoopScriptEngine = LoopScriptEngine;

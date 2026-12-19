@@ -1,36 +1,41 @@
 class VideoAdapter {
+
   constructor(source, onTimeUpdate) {
-    this.source = source;
-    this.isIframe = source && source.tagName === 'IFRAME';
-    this.isCustom = source && typeof source.getCurrentRawTime === 'function';
-    this.isNative = !this.isIframe && !this.isCustom;
+      this.source = source;
+      this.isIframe = source && source.tagName === 'IFRAME';
+      this.isCustom = source && typeof source.getCurrentRawTime === 'function';
+      this.isNative = !this.isIframe && !this.isCustom;
 
-    this.ytPlayer = null;
-    this.ytReady = false;
-    this.ytPaused = true;
-    this.ytDuration = 0;
+      this.ytPlayer = null;
+      this.ytReady = false;
+      this.ytPaused = true;
+      this.ytDuration = 0;
 
-    this._timeupdateCb = onTimeUpdate;
-    this._timer = null;
-    this._rafId = 0;
-    this._nativeHandler = null;
-    this._destroyed = false;
+      this._timeupdateCb = onTimeUpdate;
+      this._timer = null;
+      this._rafId = 0;
+      this._nativeHandler = null;
+      this._endedHandler = null;
+      this._destroyed = false;
 
-    if (this.isIframe) {
-      this._initYT();
-    } else if (this.isNative) {
-      this._nativeHandler = () => {
-        if (this._timeupdateCb) this._timeupdateCb();
-      };
-      this.source.addEventListener('timeupdate', this._nativeHandler);
-      this._startPrecisionLoop();
-    } else if (this.isCustom) {
-      this._timer = setInterval(() => {
-        if (!this.paused && this._timeupdateCb) this._timeupdateCb();
-      }, 33);
+      if (this.isIframe) {
+        this._initYT();
+      } else if (this.isNative) {
+        this._nativeHandler = () => {
+          if (this._timeupdateCb) this._timeupdateCb();
+        };
+        this._endedHandler = () => {
+          if (this._timeupdateCb) this._timeupdateCb();
+        };
+        this.source.addEventListener('timeupdate', this._nativeHandler);
+        this.source.addEventListener('ended', this._endedHandler);
+        this._startPrecisionLoop();
+      } else if (this.isCustom) {
+        this._timer = setInterval(() => {
+          if (!this.paused && this._timeupdateCb) this._timeupdateCb();
+        }, 33);
+      }
     }
-  }
-
   _startPrecisionLoop() {
     if (typeof requestAnimationFrame === 'undefined') return;
     const step = () => {
@@ -203,21 +208,26 @@ class VideoAdapter {
   }
 
   destroy() {
-    this._destroyed = true;
-    if (this._timer) {
-      clearInterval(this._timer);
-      this._timer = null;
+      this._destroyed = true;
+      if (this._timer) {
+        clearInterval(this._timer);
+        this._timer = null;
+      }
+      if (this._rafId && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = 0;
+      }
+      if (this.isNative && this.source) {
+        if (this._nativeHandler) {
+          this.source.removeEventListener('timeupdate', this._nativeHandler);
+          this._nativeHandler = null;
+        }
+        if (this._endedHandler) {
+          this.source.removeEventListener('ended', this._endedHandler);
+          this._endedHandler = null;
+        }
+      }
     }
-    if (this._rafId && typeof cancelAnimationFrame !== 'undefined') {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = 0;
-    }
-    if (this.isNative && this._nativeHandler && this.source) {
-      this.source.removeEventListener('timeupdate', this._nativeHandler);
-      this._nativeHandler = null;
-    }
-  }
-
   get seeking() {
       if (this.isNative) return Boolean(this.source.seeking);
       return false;

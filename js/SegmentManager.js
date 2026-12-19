@@ -292,47 +292,58 @@ class SegmentManager {
   }
 
   cleanupSegments(callback) {
-    if (!this.mergeOverlapping) {
-      if (callback) callback();
-      return;
-    }
-    if (this.segments.length < 2) {
-      if (callback) callback();
-      return;
-    }
-
-    this.segments.sort((a, b) => a.times[0] - b.times[0]);
-    const cleaned = [this.segments[0]];
-
-    for (let i = 1; i < this.segments.length; i++) {
-      const last = cleaned[cleaned.length - 1];
-      const curr = this.segments[i];
-      if (curr.times[0] <= last.times[1]) {
-        last.times[1] = Math.max(last.times[1], curr.times[1]);
-        last.repeatCount = Math.max(last.repeatCount, curr.repeatCount);
-        if (!last.html && curr.html) last.html = curr.html;
-        if ((!last.name || /^Loop \d+$/i.test(last.name)) && curr.name && !/^Loop \d+$/i.test(curr.name)) {
-          last.name = curr.name;
-        }
-      } else {
-        cleaned.push(curr);
+      if (!this.mergeOverlapping) {
+        if (callback) callback();
+        return;
       }
-    }
-    this.segments = cleaned;
+      if (this.segments.length < 2) {
+        if (callback) callback();
+        return;
+      }
 
-    const currentTime = this.app?.video?.currentVideo
-      ? this.app.video.currentVideo.currentTime
-      : 0;
-    const found = this.segments.findIndex((s) => s.contains(currentTime));
-    if (found !== -1) {
-      this.currentIndex = found;
-      if (this.app?.video) this.app.video.currentPlayCount = 0;
-    } else if (this.currentIndex >= this.segments.length) {
-      this.currentIndex = this.segments.length - 1;
-    }
-    if (callback) callback();
-  }
+      this.segments.sort((a, b) => a.times[0] - b.times[0]);
+      const cleaned = [this.segments[0]];
+      const mergedMap = new Map();
 
+      for (let i = 1; i < this.segments.length; i++) {
+        const last = cleaned[cleaned.length - 1];
+        const curr = this.segments[i];
+        if (curr.times[0] <= last.times[1]) {
+          last.times[1] = Math.max(last.times[1], curr.times[1]);
+          last.repeatCount = Math.max(last.repeatCount, curr.repeatCount);
+          if (!last.html && curr.html) last.html = curr.html;
+          if ((!last.name || /^Loop \d+$/i.test(last.name)) && curr.name && !/^Loop \d+$/i.test(curr.name)) {
+            last.name = curr.name;
+          }
+          mergedMap.set(curr.id, last);
+        } else {
+          cleaned.push(curr);
+        }
+      }
+      this.segments = cleaned;
+
+      if (mergedMap.size > 0 && this.app?.script?.steps?.length) {
+        this.app.script.steps.forEach((step) => {
+          if (step.type === 'segment' && step.loopId && mergedMap.has(step.loopId)) {
+            const target = mergedMap.get(step.loopId);
+            step.loopId = target.id;
+            step.loopName = target.name;
+          }
+        });
+      }
+
+      const currentTime = this.app?.video?.currentVideo
+        ? this.app.video.currentVideo.currentTime
+        : 0;
+      const found = this.segments.findIndex((s) => s.contains(currentTime));
+      if (found !== -1) {
+        this.currentIndex = found;
+        if (this.app?.video) this.app.video.currentPlayCount = 0;
+      } else if (this.currentIndex >= this.segments.length) {
+        this.currentIndex = this.segments.length - 1;
+      }
+      if (callback) callback();
+    }
   modifyCurrentDuration(factor) {
     const video = this.app?.video?.currentVideo;
     if (!video || this.segments.length === 0) return;

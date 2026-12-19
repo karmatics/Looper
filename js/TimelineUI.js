@@ -229,33 +229,33 @@ class TimelineUI {
   }
 
   _detectHoverEdge(clientX) {
-    if (!this.element || !this.app?.video?.currentVideo) return null;
-    const video = this.app.video.currentVideo;
-    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
-    const rect = this.element.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const segments = this.app?.segments?.segments || [];
+      if (!this.element || !this.app?.video?.currentVideo) return null;
+      const video = this.app.video.currentVideo;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+      const rect = this.element.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const segments = this.app?.segments?.segments || [];
 
-    let best = null;
-    let bestDist = Infinity;
+      let best = null;
+      let bestDist = Infinity;
 
-    for (const seg of segments) {
-      const sx = this._xForTime(seg.times[0], dur);
-      const ex = this._xForTime(seg.times[1], dur);
-      if (x >= sx - 12 && x <= ex + 12) {
-        const dStart = Math.abs(x - sx);
-        const dEnd = Math.abs(x - ex);
-        const edge = dStart <= dEnd ? 'start' : 'end';
-        const dist = Math.min(dStart, dEnd);
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = { segId: seg.id, edge, edgeX: edge === 'start' ? sx : ex };
+      for (const seg of segments) {
+        const sx = this._xForTime(seg.times[0], dur);
+        const ex = this._xForTime(seg.times[1], dur);
+        const visEnd = sx + Math.max(8, ex - sx);
+        if (x >= sx - 12 && x <= visEnd + 12) {
+          const dStart = Math.abs(x - sx);
+          const dEnd = Math.abs(x - visEnd);
+          const edge = dStart <= dEnd ? 'start' : 'end';
+          const dist = Math.min(dStart, dEnd);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { segId: seg.id, edge, edgeX: edge === 'start' ? sx : ex };
+          }
         }
       }
+      return best;
     }
-    return best;
-  }
-
   _syncHoverIndicator(hover) {
     if (!this._hoverIndicator) return;
     if (!hover) {
@@ -686,11 +686,12 @@ class TimelineUI {
         });
         svg.appendChild(rect);
 
+        const handleW = Math.min(7, Math.max(4, Math.floor(segWidth * 0.3)));
         const makeHandle = (edge, hx) => {
           const h = makeElement('svg:rect', {
             x: hx,
             y: 3,
-            width: 7,
+            width: handleW,
             height: barHeight - 6,
             rx: 3,
             fill: baseColor,
@@ -703,13 +704,13 @@ class TimelineUI {
           h.addEventListener('mousedown', (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
-            this._edgeDrag = { segId: seg.id, edge };
+            this._edgeDrag = { segId: seg.id, edge, startX: ev.clientX, moved: false };
           });
           return h;
         };
 
         svg.appendChild(makeHandle('start', startPos - 2));
-        svg.appendChild(makeHandle('end', startPos + segWidth - 5));
+        svg.appendChild(makeHandle('end', startPos + segWidth - handleW + 2));
 
         const shortName = seg.name || `L${i + 1}`;
         const labelTxt = seg.repeatCount > 1 ? `${shortName} ×${seg.repeatCount}` : shortName;
@@ -717,7 +718,7 @@ class TimelineUI {
           const embedded = Boolean(this.app?.options?.embedded);
           const lbl = makeElement('div', {
             draggable: embedded ? 'true' : 'false',
-            title: embedded ? `${labelTxt} — Drag to Script, or hover/click for options` : labelTxt,
+            title: embedded ? `${labelTxt} (${seg.duration.toFixed(1)}s) — Click to jump & edit, or drag to Script` : labelTxt,
             style: {
               position: 'absolute',
               left: `${startPos + 6}px`,
@@ -732,7 +733,7 @@ class TimelineUI {
               fontFamily: 'system-ui, -apple-system, sans-serif',
               textShadow: '0 1px 3px rgba(0,0,0,0.9)',
               pointerEvents: embedded ? 'auto' : 'none',
-              cursor: embedded ? 'grab' : 'default',
+              cursor: embedded ? 'pointer' : 'default',
               lineHeight: '1.2',
               padding: '1px 2px',
               borderRadius: '3px'
@@ -745,7 +746,11 @@ class TimelineUI {
             });
             lbl.addEventListener('click', (ev) => {
               ev.stopPropagation();
-              this.app.segments.selectSegment(seg.id, { seek: false, play: false });
+              if (this.app?.script?.isRunning && !this.app.script.isPaused) {
+                this.app.script.pause();
+              }
+              this.app.segments.selectSegment(seg.id, { seek: true, play: false });
+              this.updateIndicatorPosition();
               this._showSegmentPopover(seg, { pin: true });
             });
             lbl.addEventListener('dragstart', (ev) => {
@@ -798,7 +803,9 @@ class TimelineUI {
       container.onmousedown = (event) => {
         if (this._edgeDrag) return;
         this.isDragging = true;
-        this.handleInteraction(event);
+        this._dragStartX = event.clientX;
+        this._dragMoved = false;
+        this.handleInteraction(event, { isDrag: false });
         event.preventDefault();
       };
 
@@ -866,51 +873,58 @@ class TimelineUI {
     return Math.max(0, Math.min(dur, ratio * dur));
   }
 
-  handleInteraction(event) {
-    const video = this.app.video.currentVideo;
-    if (!video || !this.element) return;
+  handleInteraction(event, opts = {}) {
+      const video = this.app.video.currentVideo;
+      if (!video || !this.element) return;
 
-    const clickTime = this._timeFromEvent(event);
-    const segments = this.app.segments.segments;
-    const hitIdx = segments.findIndex((s) => s.contains(clickTime));
+      const isDrag = Boolean(opts.isDrag);
+      const hit = this._findSegmentAtClientX(event.clientX);
+      const clickTime = hit ? hit.clickTime : this._timeFromEvent(event);
 
-    if (hitIdx !== -1) {
-      this.app.segments.currentIndex = hitIdx;
-      const seg = segments[hitIdx];
-      this.app.segments._emit?.('select', { segment: seg, index: hitIdx });
-      this.app._emitCueForSegment?.(seg, { source: 'timeline-click' });
-      this._showSegmentPopover(seg, { pin: true });
-    } else {
+      if (hit && hit.seg) {
+        const seg = hit.seg;
+        if (!isDrag && this.app?.script?.isRunning && !this.app.script.isPaused) {
+          this.app.script.pause();
+        }
+        const targetTime = isDrag ? clickTime : seg.times[0];
+        this.app.segments.selectSegment(seg.id, { seek: true, seekTime: targetTime, play: false });
+        this.updateIndicatorPosition();
+        this._showSegmentPopover(seg, { pin: true });
+        return;
+      }
+
       this._hidePopover(true);
       if (!this.app.video.isLoopPaused && !this.app?.script?.isRunning) {
         this.app.video.isLoopPaused = true;
         this.update();
       }
-    }
 
-    video.currentTime = clickTime;
-    this.updateIndicatorPosition();
-  }
+      video.currentTime = clickTime;
+      this.updateIndicatorPosition();
+    }
 
   _handleEdgeDrag(event) {
-    if (!this._edgeDrag) return;
-    const { segId, edge } = this._edgeDrag;
-    const seg = this.app?.segments?.getById(segId);
-    if (!seg) return;
-    const t = this._timeFromEvent(event);
-    if (edge === 'start') {
-      const clamped = Math.min(t, seg.times[1] - 0.12);
-      const updated = this.app.segments.updateSegment(segId, { start: clamped });
-      if (updated) this._edgeDrag.segId = updated.id;
-      if (this.app.video.currentVideo) this.app.video.currentVideo.currentTime = clamped;
-    } else {
-      const clamped = Math.max(t, seg.times[0] + 0.12);
-      const updated = this.app.segments.updateSegment(segId, { end: clamped });
-      if (updated) this._edgeDrag.segId = updated.id;
-      if (this.app.video.currentVideo) this.app.video.currentVideo.currentTime = clamped;
+      if (!this._edgeDrag) return;
+      if (!this._edgeDrag.moved) {
+        if (Math.abs(event.clientX - (this._edgeDrag.startX ?? event.clientX)) < 4) return;
+        this._edgeDrag.moved = true;
+      }
+      const { segId, edge } = this._edgeDrag;
+      const seg = this.app?.segments?.getById(segId);
+      if (!seg) return;
+      const t = this._timeFromEvent(event);
+      if (edge === 'start') {
+        const clamped = Math.min(t, seg.times[1] - 0.12);
+        const updated = this.app.segments.updateSegment(segId, { start: clamped });
+        if (updated) this._edgeDrag.segId = updated.id;
+        if (this.app.video.currentVideo) this.app.video.currentVideo.currentTime = clamped;
+      } else {
+        const clamped = Math.max(t, seg.times[0] + 0.12);
+        const updated = this.app.segments.updateSegment(segId, { end: clamped });
+        if (updated) this._edgeDrag.segId = updated.id;
+        if (this.app.video.currentVideo) this.app.video.currentVideo.currentTime = clamped;
+      }
     }
-  }
-
   updateIndicatorPosition() {
     if (
       this.isShown &&
@@ -931,40 +945,60 @@ class TimelineUI {
   }
 
   setupEventListeners() {
-    this.boundMouseMove = (event) => {
-      if (this._edgeDrag) {
-        this._handleEdgeDrag(event);
-        return;
-      }
-      if (this.isDragging) {
-        const now = Date.now();
-        if (now - this.lastDragTime >= 24) {
-          this.handleInteraction(event);
-          this.lastDragTime = now;
+      this.boundMouseMove = (event) => {
+        if (this._edgeDrag) {
+          this._handleEdgeDrag(event);
+          return;
         }
-      }
-    };
-    this.boundMouseUp = () => {
-      if (this._edgeDrag) this._edgeDrag = null;
-      if (this.isDragging) this.isDragging = false;
-    };
-    this._onDocClickForPopover = (event) => {
-      if (!this._popoverEl) return;
-      if (this._popoverEl.contains(event.target)) return;
-      if (this.element && this.element.contains(event.target)) return;
-      this._hidePopover(true);
-    };
-    this._onDocKeyForPopover = (event) => {
-      if (event.key === 'Escape' && this._popoverEl) {
+        if (this.isDragging) {
+          if (!this._dragMoved && Math.abs(event.clientX - (this._dragStartX ?? event.clientX)) < 4) {
+            return;
+          }
+          this._dragMoved = true;
+          const now = Date.now();
+          if (now - this.lastDragTime >= 24) {
+            this.handleInteraction(event, { isDrag: true });
+            this.lastDragTime = now;
+          }
+        }
+      };
+      this.boundMouseUp = () => {
+        if (this._edgeDrag) {
+          const drag = this._edgeDrag;
+          this._edgeDrag = null;
+          if (!drag.moved) {
+            const seg = this.app?.segments?.getById(drag.segId);
+            if (seg) {
+              if (this.app?.script?.isRunning && !this.app.script.isPaused) {
+                this.app.script.pause();
+              }
+              this.app.segments.selectSegment(seg.id, { seek: true, play: false });
+              this.updateIndicatorPosition();
+              this._showSegmentPopover(seg, { pin: true });
+            }
+          }
+        }
+        if (this.isDragging) {
+          this.isDragging = false;
+          this._dragMoved = false;
+        }
+      };
+      this._onDocClickForPopover = (event) => {
+        if (!this._popoverEl) return;
+        if (this._popoverEl.contains(event.target)) return;
+        if (this.element && this.element.contains(event.target)) return;
         this._hidePopover(true);
-      }
-    };
-    document.addEventListener('mousemove', this.boundMouseMove);
-    document.addEventListener('mouseup', this.boundMouseUp);
-    document.addEventListener('mousedown', this._onDocClickForPopover, true);
-    document.addEventListener('keydown', this._onDocKeyForPopover, true);
-  }
-
+      };
+      this._onDocKeyForPopover = (event) => {
+        if (event.key === 'Escape' && this._popoverEl) {
+          this._hidePopover(true);
+        }
+      };
+      document.addEventListener('mousemove', this.boundMouseMove);
+      document.addEventListener('mouseup', this.boundMouseUp);
+      document.addEventListener('mousedown', this._onDocClickForPopover, true);
+      document.addEventListener('keydown', this._onDocKeyForPopover, true);
+    }
   destroy() {
     this.hide();
     if (this._resizeObs) {
@@ -1045,6 +1079,40 @@ class TimelineUI {
       if (tEl) tEl.textContent = `${this._fmt(seg.start)}–${this._fmt(seg.end)} (${seg.duration.toFixed(2)}s)`;
       const rEl = this._popoverEl.querySelector('.lp-seg-popover-rep');
       if (rEl) rEl.textContent = `${seg.repeatCount}×`;
+    }
+
+  _findSegmentAtClientX(clientX) {
+      if (!this.element || !this.app?.video?.currentVideo) return null;
+      const video = this.app.video.currentVideo;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+      const rect = this.element.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const clickTime = Math.max(0, Math.min(dur, ((x - this.padding) / Math.max(1, this.timelineWidth)) * dur));
+      const segments = this.app?.segments?.segments || [];
+
+      const exactIdx = segments.findIndex((s) => s.contains(clickTime));
+      if (exactIdx !== -1) {
+        return { seg: segments[exactIdx], idx: exactIdx, exact: true, clickTime };
+      }
+
+      let best = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        const sx = this._xForTime(seg.times[0], dur);
+        const ex = this._xForTime(seg.times[1], dur);
+        const visW = Math.max(8, ex - sx);
+        const visEnd = sx + visW;
+        if (x >= sx - 3 && x <= visEnd + 3) {
+          const center = sx + visW * 0.5;
+          const dist = Math.abs(x - center);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { seg, idx: i, exact: false, clickTime };
+          }
+        }
+      }
+      return best;
     }
 }
 
