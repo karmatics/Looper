@@ -36,6 +36,18 @@ class Looper {
       this._previewVisualState = null;
       this._zoomPickerStepId = null;
 
+      // Full-resolution ScreenFlow capture mode state
+      this.captureMode = false;
+      this.captureSizeMode = 'auto'; // 'fit' | 'native' | 'retina'
+      this.captureCleanHud = true;
+      this.captureShowGuide = true;
+      this.captureShowCues = false;
+      this._captureBarRevealed = true;
+      this._captureCountdownTimer = 0;
+      this._captureCountdownLeft = 0;
+      this._captureHideBarTimer = 0;
+      this._savedKeystrokeShowCommand = null;
+
       this._saveTimer = 0;
       this._timeInterval = null;
       this._cleanupFns = [];
@@ -71,346 +83,438 @@ class Looper {
   }
 
   _buildUI(parent) {
-          parent.innerHTML = '';
+      parent.innerHTML = '';
 
-          this._fileInput = makeElement('input', {
-            type: 'file',
-            accept: 'video/*,.mp4,.webm,.mov,.m4v,.ogg',
-            style: { display: 'none' },
-            onchange: (e) => {
-              const f = e.target.files?.[0];
-              if (f) this.loadVideoFile(f);
-              e.target.value = '';
-            }
-          });
-
-          this._projectFileInput = makeElement('input', {
-            type: 'file',
-            accept: '.json,application/json',
-            style: { display: 'none' },
-            onchange: (e) => {
-              const f = e.target.files?.[0];
-              if (!f) return;
-              const reader = new FileReader();
-              reader.onload = () => {
-                try {
-                  this.importProject(JSON.parse(String(reader.result || '{}')));
-                  this._setStatus(`Loaded project "${f.name}"`);
-                } catch (err) {
-                  this._setStatus('Invalid project JSON: ' + err.message);
-                }
-              };
-              reader.readAsText(f);
-              e.target.value = '';
-            }
-          });
-
-          this._stageNavBtn = makeElement('button', { className: 'lp-btn active', onclick: () => this.switchView('stage') }, '🎛️ Studio');
-          this._docsNavBtn = makeElement('button', { className: 'lp-btn', onclick: () => this.switchView('docs') }, '📖 Docs');
-
-          const topBar = makeElement('div', { className: 'lp-topbar' }, [
-            makeElement('div', { className: 'lp-brand' }, [
-              makeElement('span', {}, '🔁 Looper'),
-              makeElement('span', { className: 'lp-badge' }, 'Scriptable Studio')
-            ]),
-            makeElement('div', { className: 'lp-nav' }, [
-              makeElement('button', { className: 'lp-btn pri', onclick: () => this._fileInput.click() }, '📂 Open MP4'),
-              makeElement('button', { className: 'lp-btn go', onclick: () => this.loadDemoClip() }, '🎬 Demo Clip'),
-              makeElement('button', { className: 'lp-btn', onclick: () => this._openProjectDialog() }, '💾 Project'),
-              makeElement('button', { className: 'lp-btn', title: 'Keyboard & mouse-wheel shortcuts', onclick: () => this._openShortcutsDialog() }, '⌨️ Keys'),
-              this._stageNavBtn,
-              this._docsNavBtn
-            ])
-          ]);
-
-          this.videoEl = makeElement('video', { className: 'lp-video-el', playsinline: true, controls: false });
-          this.videoEl.addEventListener('loadedmetadata', () => this._onVideoLoaded());
-          this.videoEl.addEventListener('play', () => this._syncTransportUI());
-          this.videoEl.addEventListener('pause', () => this._syncTransportUI());
-          this.videoEl.addEventListener('click', () => this.togglePlayPause());
-
-          this._videoTransformEl = makeElement('div', { className: 'lp-video-transform' }, [this.videoEl]);
-
-          this._hiddenStageCenterEl = makeElement('div', { className: 'lp-hidden-stage-center' }, [
-            makeElement('div', { className: 'lp-hidden-icon' }, '🙈'),
-            makeElement('div', { className: 'lp-hidden-label' }, 'Video hidden by script event')
-          ]);
-
-          this._zoomPillTextEl = makeElement('span', {}, '🔍 1.0×');
-          this._zoomStagePillEl = makeElement('div', { className: 'lp-stage-pill' }, [
-            this._zoomPillTextEl,
-            makeElement('button', {
-              type: 'button',
-              title: 'Reset stage zoom to 1×',
-              onclick: () => this.resetStageVisualPreview({ resetZoomOnly: true })
-            }, 'Reset')
-          ]);
-
-          this._hiddenPillTextEl = makeElement('span', {}, '🙈 Hidden');
-          this._hiddenStagePillEl = makeElement('div', { className: 'lp-stage-pill hidden-pill' }, [
-            this._hiddenPillTextEl,
-            makeElement('button', {
-              type: 'button',
-              title: 'Reveal video',
-              onclick: () => this.resetStageVisualPreview({ resetVisibilityOnly: true })
-            }, 'Show')
-          ]);
-
-          this._gapPillTextEl = makeElement('span', {}, '⏳ 0.0s');
-          this._gapStagePillEl = makeElement('div', { className: 'lp-stage-pill gap-pill' }, [
-            this._gapPillTextEl,
-            makeElement('button', {
-              type: 'button',
-              title: 'Skip gap and continue',
-              onclick: () => this.looper?.script?.nextStep()
-            }, 'Skip')
-          ]);
-
-          const stageHud = makeElement('div', { className: 'lp-stage-hud' }, [
-            this._gapStagePillEl,
-            this._zoomStagePillEl,
-            this._hiddenStagePillEl
-          ]);
-
-          this._zoomReticleEl = makeElement('div', { className: 'lp-zoom-reticle' });
-          this._zoomPickerEl = makeElement('div', { className: 'lp-zoom-picker' }, [
-            makeElement('div', { className: 'lp-zoom-picker-banner' }, [
-              makeElement('span', {}, '🎯 Click video to pick Zoom target (Esc to cancel)'),
-              makeElement('button', {
-                type: 'button',
-                className: 'lp-btn xs danger',
-                onclick: (e) => { e.stopPropagation(); this.stopZoomTargetPicker(); }
-              }, 'Cancel')
-            ]),
-            this._zoomReticleEl
-          ]);
-          this._zoomPickerEl.addEventListener('click', (e) => {
-            if (!this._zoomPickerStepId) return;
-            const rect = this._zoomPickerEl.getBoundingClientRect();
-            if (!rect.width || !rect.height) return;
-            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-            const stepId = this._zoomPickerStepId;
-            const step = this.looper?.script?.updateStep(stepId, { x: nx, y: ny });
-            this.stopZoomTargetPicker();
-            if (step) {
-              this.previewStep(step);
-              this._renderSidebar();
-              this._setStatus(`🎯 Zoom target set to (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%)`);
-            }
-          });
-
-          this._curtainTimerEl = makeElement('div', { className: 'lp-curtain-timer' }, '⏳ 0.0s');
-          this._curtainSubEl = makeElement('div', { className: 'lp-curtain-sub' }, 'Empty gap — video paused & blank');
-          this._videoCurtainEl = makeElement('div', { className: 'lp-video-curtain' }, [
-            this._curtainTimerEl,
-            this._curtainSubEl,
-            makeElement('button', { className: 'lp-btn pri sm', onclick: () => this.looper?.script?.nextStep() }, '�� Skip Gap')
-          ]);
-
-          const urlInput = makeElement('input', { type: 'text', className: 'lp-input', placeholder: 'Or paste a direct .mp4 / .webm URL…' });
-          const loadUrlBtn = makeElement('button', {
-            className: 'lp-btn',
-            onclick: () => {
-              const u = urlInput.value.trim();
-              if (u) this.loadVideoUrl(u, u.split('/').pop() || 'Remote Video');
-            }
-          }, 'Load');
-
-          this._dropEmptyEl = makeElement('div', { className: 'lp-drop-empty' }, [
-            makeElement('div', { className: 'lp-drop-icon' }, '🎬'),
-            makeElement('div', { className: 'lp-drop-title' }, 'Drop an MP4 / WebM video here'),
-            makeElement('div', { className: 'lp-drop-sub' },
-              'Press L to mark segments, drag segments + gaps + zoom/hide events into your Script lane, and everything auto-saves in IndexedDB.'
-            ),
-            makeElement('div', { className: 'lp-drop-actions' }, [
-              makeElement('button', { className: 'lp-btn pri', onclick: () => this._fileInput.click() }, '📂 Choose Video File'),
-              makeElement('button', { className: 'lp-btn go', onclick: () => this.loadDemoClip() }, '✨ Generate Demo Video')
-            ]),
-            makeElement('div', { className: 'lp-url-row' }, [urlInput, loadUrlBtn])
-          ]);
-
-          this._videoStageEl = makeElement('div', { className: 'lp-video-stage' }, [
-            this._videoTransformEl,
-            this._hiddenStageCenterEl,
-            stageHud,
-            this._zoomPickerEl,
-            this._videoCurtainEl,
-            this._dropEmptyEl
-          ]);
-
-          this._videoStageEl.addEventListener('dragover', (e) => { e.preventDefault(); this._videoStageEl.classList.add('dragover'); });
-          this._videoStageEl.addEventListener('dragleave', () => this._videoStageEl.classList.remove('dragover'));
-          this._videoStageEl.addEventListener('drop', (e) => {
-            e.preventDefault();
-            this._videoStageEl.classList.remove('dragover');
-            const file = e.dataTransfer?.files?.[0];
-            if (!file) return;
-            if (file.name.toLowerCase().endsWith('.json')) {
-              const reader = new FileReader();
-              reader.onload = () => {
-                try {
-                  this.importProject(JSON.parse(String(reader.result || '{}')));
-                  this._setStatus(`Imported project from ${file.name}`);
-                } catch (err) {
-                  this._setStatus('JSON import error: ' + err.message);
-                }
-              };
-              reader.readAsText(file);
-              return;
-            }
-            this.loadVideoFile(file);
-          });
-
-          this._timelineHostEl = makeElement('div', { className: 'lp-timeline-host' });
-          this._playBtn = makeElement('button', { className: 'lp-btn pri', onclick: () => this.togglePlayPause() }, '▶ Play');
-          this._timecodeEl = makeElement('span', { className: 'lp-timecode' }, '00:00.00 / 00:00.00');
-          this._loopToggleBtn = makeElement('button', {
-            className: 'lp-btn',
-            title: 'Toggle active segment looping (P)',
-            onclick: () => {
-              if (this.looper?.script?.isRunning) this.looper.script.stop();
-              this.looper?.video?.toggleLoopPause();
-              this._syncTransportUI();
-            }
-          }, '🔁 Loop: OFF');
-
-          this._rateSelect = makeElement('select', {
-            className: 'lp-select',
-            style: { width: '74px' },
-            title: 'Playback speed',
-            onchange: (e) => {
-              const r = parseFloat(e.target.value) || 1;
-              if (this.looper?.video?.currentVideo) this.looper.video.currentVideo.playbackRate = r;
-            }
-          }, [0.5, 0.75, 1, 1.25, 1.5, 2].map(v => {
-            const opt = makeElement('option', { value: String(v) }, `${v}×`);
-            if (v === 1) opt.selected = true;
-            return opt;
-          }));
-
-          const transport = makeElement('div', { className: 'lp-transport' }, [
-            this._playBtn,
-            makeElement('button', { className: 'lp-btn sm', title: 'Back 1 frame (←)', onclick: () => this.looper?.stepFrame(-1) }, '«'),
-            makeElement('button', { className: 'lp-btn sm', title: 'Forward 1 frame (→)', onclick: () => this.looper?.stepFrame(1) }, '»'),
-            this._timecodeEl,
-            this._loopToggleBtn,
-            this._rateSelect,
-            makeElement('div', { className: 'lp-spacer' }),
-            makeElement('button', { className: 'lp-btn go sm', title: 'Add / extend segment around playhead (L)', onclick: () => this._createLoopAtPlayhead() }, '+ Segment (L)'),
-            makeElement('button', { className: 'lp-btn sm', title: 'Trim nearest edge to playhead (T)', onclick: () => this.looper?.trimSegment() }, '✂ Trim (T)')
-          ]);
-
-          const timelineCard = makeElement('div', { className: 'lp-timeline-card' }, [this._timelineHostEl, transport]);
-
-          this._cueTitleEl = makeElement('span', { className: 'lp-cue-title' }, '📄 Accompanying HTML / Cue Stage');
-          this._cueBadgeEl = makeElement('span', { className: 'lp-cue-pill' }, 'Idle');
-          this._cueBodyEl = makeElement('div', { className: 'lp-cue-body' }, [
-            makeElement('div', { className: 'lp-cue-empty' },
-              'Hover or click any segment on the timeline to edit its name or HTML, or drag segments & events directly into the Script lane.'
-            )
-          ]);
-
-          this._cuePanelEl = makeElement('div', { className: 'lp-cue-panel' }, [
-            makeElement('div', { className: 'lp-cue-header' }, [this._cueTitleEl, this._cueBadgeEl]),
-            this._cueBodyEl
-          ]);
-
-          const mainCol = makeElement('div', { className: 'lp-main-col' }, [
-            this._videoStageEl,
-            timelineCard,
-            this._cuePanelEl
-          ]);
-
-          this._tabScriptBtn = makeElement('button', { className: 'lp-tab active', onclick: () => this._switchTab('script') }, '📜 Script (0)');
-          this._tabLoopsBtn = makeElement('button', { className: 'lp-tab', onclick: () => this._switchTab('loops') }, 'Segments (0)');
-          this._sidebarBodyEl = makeElement('div', { className: 'lp-panel-body' });
-
-          const sidebar = makeElement('div', { className: 'lp-sidebar' }, [
-            makeElement('div', { className: 'lp-tabs' }, [this._tabScriptBtn, this._tabLoopsBtn]),
-            this._sidebarBodyEl
-          ]);
-
-          this._workspaceEl = makeElement('div', { className: 'lp-workspace' }, [mainCol, sidebar]);
-          this._docsStageEl = makeElement('div', { className: 'lp-docs-stage' });
-
-          this._statusTextEl = makeElement('span', {}, 'Ready — drop an MP4 or click 🎬 Demo Clip. Auto-saves in IndexedDB.');
-          this._fileBadgeEl = makeElement('span', { style: { color: '#94a3b8' } }, 'No video loaded');
-          const statusBar = makeElement('div', { className: 'lp-status-bar' }, [this._statusTextEl, this._fileBadgeEl]);
-
-          this.rootElement = makeElement('div', { className: 'lp-shell' }, [
-            this._fileInput,
-            this._projectFileInput,
-            topBar,
-            this._workspaceEl,
-            this._docsStageEl,
-            statusBar
-          ]);
-          parent.appendChild(this.rootElement);
+      this._fileInput = makeElement('input', {
+        type: 'file',
+        accept: 'video/*,.mp4,.webm,.mov,.m4v,.ogg',
+        style: { display: 'none' },
+        onchange: (e) => {
+          const f = e.target.files?.[0];
+          if (f) this.loadVideoFile(f);
+          e.target.value = '';
         }
+      });
+
+      this._projectFileInput = makeElement('input', {
+        type: 'file',
+        accept: '.json,application/json',
+        style: { display: 'none' },
+        onchange: (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              this.importProject(JSON.parse(String(reader.result || '{}')));
+              this._setStatus(`Loaded project "${f.name}"`);
+            } catch (err) {
+              this._setStatus('Invalid project JSON: ' + err.message);
+            }
+          };
+          reader.readAsText(f);
+          e.target.value = '';
+        }
+      });
+
+      this._captureNavBtn = makeElement('button', {
+        className: 'lp-btn purple',
+        title: 'Full-resolution clean capture stage for ScreenFlow / screen recording',
+        onclick: () => this.enterCaptureMode()
+      }, '🎥 Capture');
+      this._stageNavBtn = makeElement('button', { className: 'lp-btn active', onclick: () => this.switchView('stage') }, '🎛️ Studio');
+      this._docsNavBtn = makeElement('button', { className: 'lp-btn', onclick: () => this.switchView('docs') }, '📖 Docs');
+
+      const topBar = makeElement('div', { className: 'lp-topbar' }, [
+        makeElement('div', { className: 'lp-brand' }, [
+          makeElement('span', {}, '🔁 Looper'),
+          makeElement('span', { className: 'lp-badge' }, 'Scriptable Studio')
+        ]),
+        makeElement('div', { className: 'lp-nav' }, [
+          makeElement('button', { className: 'lp-btn pri', onclick: () => this._fileInput.click() }, '📂 Open MP4'),
+          makeElement('button', { className: 'lp-btn go', onclick: () => this.loadDemoClip() }, '🎬 Demo Clip'),
+          this._captureNavBtn,
+          makeElement('button', { className: 'lp-btn', onclick: () => this._openProjectDialog() }, '💾 Project'),
+          makeElement('button', { className: 'lp-btn', title: 'Keyboard & mouse-wheel shortcuts', onclick: () => this._openShortcutsDialog() }, '⌨️ Keys'),
+          this._stageNavBtn,
+          this._docsNavBtn
+        ])
+      ]);
+
+      this.videoEl = makeElement('video', { className: 'lp-video-el', playsinline: true, controls: false });
+      this.videoEl.addEventListener('loadedmetadata', () => this._onVideoLoaded());
+      this.videoEl.addEventListener('play', () => {
+        this._syncTransportUI();
+        if (this.captureMode) this._syncCaptureControlsUI();
+      });
+      this.videoEl.addEventListener('pause', () => {
+        this._syncTransportUI();
+        if (this.captureMode) {
+          this._pokeCaptureBar(false);
+          this._syncCaptureControlsUI();
+        }
+      });
+      this.videoEl.addEventListener('click', () => this.togglePlayPause());
+
+      this._videoTransformEl = makeElement('div', { className: 'lp-video-transform' }, [this.videoEl]);
+
+      this._hiddenStageCenterEl = makeElement('div', { className: 'lp-hidden-stage-center' }, [
+        makeElement('div', { className: 'lp-hidden-icon' }, '🙈'),
+        makeElement('div', { className: 'lp-hidden-label' }, 'Video hidden by script event')
+      ]);
+
+      this._zoomPillTextEl = makeElement('span', {}, '🔍 1.0×');
+      this._zoomStagePillEl = makeElement('div', { className: 'lp-stage-pill' }, [
+        this._zoomPillTextEl,
+        makeElement('button', {
+          type: 'button',
+          title: 'Reset stage zoom to 1×',
+          onclick: () => this.resetStageVisualPreview({ resetZoomOnly: true })
+        }, 'Reset')
+      ]);
+
+      this._hiddenPillTextEl = makeElement('span', {}, '🙈 Hidden');
+      this._hiddenStagePillEl = makeElement('div', { className: 'lp-stage-pill hidden-pill' }, [
+        this._hiddenPillTextEl,
+        makeElement('button', {
+          type: 'button',
+          title: 'Reveal video',
+          onclick: () => this.resetStageVisualPreview({ resetVisibilityOnly: true })
+        }, 'Show')
+      ]);
+
+      this._gapPillTextEl = makeElement('span', {}, '⏳ 0.0s');
+      this._gapStagePillEl = makeElement('div', { className: 'lp-stage-pill gap-pill' }, [
+        this._gapPillTextEl,
+        makeElement('button', {
+          type: 'button',
+          title: 'Skip gap and continue',
+          onclick: () => this.looper?.script?.nextStep()
+        }, 'Skip')
+      ]);
+
+      const stageHud = makeElement('div', { className: 'lp-stage-hud' }, [
+        this._gapStagePillEl,
+        this._zoomStagePillEl,
+        this._hiddenStagePillEl
+      ]);
+
+      this._zoomReticleEl = makeElement('div', { className: 'lp-zoom-reticle' });
+      this._zoomPickerEl = makeElement('div', { className: 'lp-zoom-picker' }, [
+        makeElement('div', { className: 'lp-zoom-picker-banner' }, [
+          makeElement('span', {}, '🎯 Click video to pick Zoom target (Esc to cancel)'),
+          makeElement('button', {
+            type: 'button',
+            className: 'lp-btn xs danger',
+            onclick: (e) => { e.stopPropagation(); this.stopZoomTargetPicker(); }
+          }, 'Cancel')
+        ]),
+        this._zoomReticleEl
+      ]);
+      this._zoomPickerEl.addEventListener('click', (e) => {
+        if (!this._zoomPickerStepId) return;
+        const rect = this._zoomPickerEl.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        const stepId = this._zoomPickerStepId;
+        const step = this.looper?.script?.updateStep(stepId, { x: nx, y: ny });
+        this.stopZoomTargetPicker();
+        if (step) {
+          this.previewStep(step);
+          this._renderSidebar();
+          this._setStatus(`🎯 Zoom target set to (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%)`);
+        }
+      });
+
+      this._curtainTimerEl = makeElement('div', { className: 'lp-curtain-timer' }, '⏳ 0.0s');
+      this._curtainSubEl = makeElement('div', { className: 'lp-curtain-sub' }, 'Empty gap — video paused & blank');
+      this._videoCurtainEl = makeElement('div', { className: 'lp-video-curtain' }, [
+        this._curtainTimerEl,
+        this._curtainSubEl,
+        makeElement('button', { className: 'lp-btn pri sm lp-curtain-skip', onclick: () => this.looper?.script?.nextStep() }, '⏭ Skip Gap')
+      ]);
+
+      this._captureCueOverlayEl = makeElement('div', { className: 'lp-capture-cue-overlay' });
+
+      const urlInput = makeElement('input', { type: 'text', className: 'lp-input', placeholder: 'Or paste a direct .mp4 / .webm URL…' });
+      const loadUrlBtn = makeElement('button', {
+        className: 'lp-btn',
+        onclick: () => {
+          const u = urlInput.value.trim();
+          if (u) this.loadVideoUrl(u, u.split('/').pop() || 'Remote Video');
+        }
+      }, 'Load');
+
+      this._dropEmptyEl = makeElement('div', { className: 'lp-drop-empty' }, [
+        makeElement('div', { className: 'lp-drop-icon' }, '🎬'),
+        makeElement('div', { className: 'lp-drop-title' }, 'Drop an MP4 / WebM video here'),
+        makeElement('div', { className: 'lp-drop-sub' },
+          'Press L to mark segments, drag segments + gaps + zoom/hide events into your Script lane, and everything auto-saves in IndexedDB.'
+        ),
+        makeElement('div', { className: 'lp-drop-actions' }, [
+          makeElement('button', { className: 'lp-btn pri', onclick: () => this._fileInput.click() }, '📂 Choose Video File'),
+          makeElement('button', { className: 'lp-btn go', onclick: () => this.loadDemoClip() }, '✨ Generate Demo Video')
+        ]),
+        makeElement('div', { className: 'lp-url-row' }, [urlInput, loadUrlBtn])
+      ]);
+
+      this._videoStageEl = makeElement('div', { className: 'lp-video-stage' }, [
+        this._videoTransformEl,
+        this._hiddenStageCenterEl,
+        stageHud,
+        this._zoomPickerEl,
+        this._videoCurtainEl,
+        this._captureCueOverlayEl,
+        this._dropEmptyEl
+      ]);
+
+      this._videoStageEl.addEventListener('dragover', (e) => { e.preventDefault(); this._videoStageEl.classList.add('dragover'); });
+      this._videoStageEl.addEventListener('dragleave', () => this._videoStageEl.classList.remove('dragover'));
+      this._videoStageEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        this._videoStageEl.classList.remove('dragover');
+        const file = e.dataTransfer?.files?.[0];
+        if (!file) return;
+        if (file.name.toLowerCase().endsWith('.json')) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              this.importProject(JSON.parse(String(reader.result || '{}')));
+              this._setStatus(`Imported project from ${file.name}`);
+            } catch (err) {
+              this._setStatus('JSON import error: ' + err.message);
+            }
+          };
+          reader.readAsText(file);
+          return;
+        }
+        this.loadVideoFile(file);
+      });
+
+      this._timelineHostEl = makeElement('div', { className: 'lp-timeline-host' });
+      this._playBtn = makeElement('button', { className: 'lp-btn pri', onclick: () => this.togglePlayPause() }, '▶ Play');
+      this._timecodeEl = makeElement('span', { className: 'lp-timecode' }, '00:00.00 / 00:00.00');
+      this._loopToggleBtn = makeElement('button', {
+        className: 'lp-btn',
+        title: 'Toggle active segment looping (P)',
+        onclick: () => {
+          if (this.looper?.script?.isRunning) this.looper.script.stop();
+          this.looper?.video?.toggleLoopPause();
+          this._syncTransportUI();
+        }
+      }, '🔁 Loop: OFF');
+
+      this._rateSelect = makeElement('select', {
+        className: 'lp-select',
+        style: { width: '74px' },
+        title: 'Playback speed',
+        onchange: (e) => {
+          const r = parseFloat(e.target.value) || 1;
+          if (this.looper?.video?.currentVideo) this.looper.video.currentVideo.playbackRate = r;
+        }
+      }, [0.5, 0.75, 1, 1.25, 1.5, 2].map(v => {
+        const opt = makeElement('option', { value: String(v) }, `${v}×`);
+        if (v === 1) opt.selected = true;
+        return opt;
+      }));
+
+      const transport = makeElement('div', { className: 'lp-transport' }, [
+        this._playBtn,
+        makeElement('button', { className: 'lp-btn sm', title: 'Back 1 frame (←)', onclick: () => this.looper?.stepFrame(-1) }, '«'),
+        makeElement('button', { className: 'lp-btn sm', title: 'Forward 1 frame (→)', onclick: () => this.looper?.stepFrame(1) }, '»'),
+        this._timecodeEl,
+        this._loopToggleBtn,
+        this._rateSelect,
+        makeElement('div', { className: 'lp-spacer' }),
+        makeElement('button', { className: 'lp-btn go sm', title: 'Add / extend segment around playhead (L)', onclick: () => this._createLoopAtPlayhead() }, '+ Segment (L)'),
+        makeElement('button', { className: 'lp-btn sm', title: 'Trim nearest edge to playhead (T)', onclick: () => this.looper?.trimSegment() }, '✂ Trim (T)')
+      ]);
+
+      const timelineCard = makeElement('div', { className: 'lp-timeline-card' }, [this._timelineHostEl, transport]);
+
+      this._cueTitleEl = makeElement('span', { className: 'lp-cue-title' }, '📄 Accompanying HTML / Cue Stage');
+      this._cueBadgeEl = makeElement('span', { className: 'lp-cue-pill' }, 'Idle');
+      this._cueBodyEl = makeElement('div', { className: 'lp-cue-body' }, [
+        makeElement('div', { className: 'lp-cue-empty' },
+          'Hover or click any segment on the timeline to edit its name or HTML, or drag segments & events directly into the Script lane.'
+        )
+      ]);
+
+      this._cuePanelEl = makeElement('div', { className: 'lp-cue-panel' }, [
+        makeElement('div', { className: 'lp-cue-header' }, [this._cueTitleEl, this._cueBadgeEl]),
+        this._cueBodyEl
+      ]);
+
+      const mainCol = makeElement('div', { className: 'lp-main-col' }, [
+        this._videoStageEl,
+        timelineCard,
+        this._cuePanelEl
+      ]);
+
+      this._tabScriptBtn = makeElement('button', { className: 'lp-tab active', onclick: () => this._switchTab('script') }, '📜 Script (0)');
+      this._tabLoopsBtn = makeElement('button', { className: 'lp-tab', onclick: () => this._switchTab('loops') }, 'Segments (0)');
+      this._sidebarBodyEl = makeElement('div', { className: 'lp-panel-body' });
+
+      const sidebar = makeElement('div', { className: 'lp-sidebar' }, [
+        makeElement('div', { className: 'lp-tabs' }, [this._tabScriptBtn, this._tabLoopsBtn]),
+        this._sidebarBodyEl
+      ]);
+
+      this._workspaceEl = makeElement('div', { className: 'lp-workspace' }, [mainCol, sidebar]);
+      this._docsStageEl = makeElement('div', { className: 'lp-docs-stage' });
+
+      this._statusTextEl = makeElement('span', {}, 'Ready — drop an MP4 or click 🎬 Demo Clip. Auto-saves in IndexedDB.');
+      this._fileBadgeEl = makeElement('span', { style: { color: '#94a3b8' } }, 'No video loaded');
+      const statusBar = makeElement('div', { className: 'lp-status-bar' }, [this._statusTextEl, this._fileBadgeEl]);
+
+      // Floating Capture Mode dock + countdown overlay (hidden outside Capture Mode)
+      this._capResBadgeEl = makeElement('span', { className: 'lp-cap-res' }, 'No video');
+      this._capFitBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs',
+        title: 'Scale video to fit viewport with exact aspect ratio',
+        onclick: () => this.setCaptureSizeMode('fit')
+      }, 'Fit');
+      this._capRetinaBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs',
+        title: '1:1 physical screen pixels (videoWidth/dpr × videoHeight/dpr) — ideal for ScreenFlow on Retina displays',
+        onclick: () => this.setCaptureSizeMode('retina')
+      }, '1:1 Retina');
+      this._capNativeBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs',
+        title: '1:1 CSS pixels (exact videoWidth × videoHeight)',
+        onclick: () => this.setCaptureSizeMode('native')
+      }, '1:1 CSS');
+      this._capFullscreenBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs pri',
+        title: 'Toggle OS / Browser Fullscreen',
+        onclick: () => this.toggleCaptureFullscreen()
+      }, '⛶ Fullscreen');
+      this._capGuideBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs',
+        title: 'Show 1px crop outline outside exact video bounds for aligning ScreenFlow (auto-hides on Play)',
+        onclick: () => {
+          this.captureShowGuide = !this.captureShowGuide;
+          this._syncCaptureControlsUI();
+        }
+      }, '📐 Guide');
+      this._capCleanBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs',
+        title: 'Hide HUD pills, skip buttons, keystroke popups & cursor while playing',
+        onclick: () => {
+          this.captureCleanHud = !this.captureCleanHud;
+          if (typeof LooperKeystrokeHandler !== 'undefined' && this.captureMode) {
+            LooperKeystrokeHandler.showCommand = !this.captureCleanHud;
+          }
+          this._syncCaptureControlsUI();
+        }
+      }, '✨ Clean');
+      this._capCuesBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs',
+        title: 'Overlay accompanying HTML cues at the bottom of the captured video',
+        onclick: () => {
+          this.captureShowCues = !this.captureShowCues;
+          this._syncCaptureControlsUI();
+        }
+      }, '💬 Cues');
+      this._capRun3sBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs go',
+        title: 'Hide controls, count down 3 seconds, then run Script from step 1',
+        onclick: () => this.startCaptureScriptCountdown(3)
+      }, '▶ Run (3s)');
+      this._capPlayNowBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs pri',
+        title: 'Play / Pause Script or Video immediately',
+        onclick: () => {
+          const eng = this.looper?.script;
+          if (eng && eng.steps.length && !eng.isRunning) {
+            this._cancelCaptureCountdown();
+            this._captureBarRevealed = false;
+            eng.play(0);
+            this._syncCaptureControlsUI();
+          } else {
+            this.togglePlayPause();
+          }
+        }
+      }, '▶ Play');
+      this._capStopBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs danger',
+        title: 'Stop script & reset view',
+        onclick: () => {
+          this._cancelCaptureCountdown();
+          if (this.looper?.script?.isRunning) this.looper.script.stop({ pauseVideo: true });
+          else if (this.videoEl && !this.videoEl.paused) this.videoEl.pause();
+          this._pokeCaptureBar(false);
+          this._syncCaptureControlsUI();
+        }
+      }, '⏹');
+      this._capExitBtn = makeElement('button', {
+        type: 'button', className: 'lp-btn xs danger',
+        title: 'Exit Capture Mode (Esc)',
+        onclick: () => this.exitCaptureMode()
+      }, '✕ Exit');
+
+      this._captureBarEl = makeElement('div', { className: 'lp-capture-bar' }, [
+        this._capResBadgeEl,
+        makeElement('div', { className: 'lp-cap-sep' }),
+        this._capFitBtn,
+        this._capRetinaBtn,
+        this._capNativeBtn,
+        makeElement('div', { className: 'lp-cap-sep' }),
+        this._capFullscreenBtn,
+        this._capGuideBtn,
+        this._capCleanBtn,
+        this._capCuesBtn,
+        makeElement('div', { className: 'lp-cap-sep' }),
+        this._capRun3sBtn,
+        this._capPlayNowBtn,
+        this._capStopBtn,
+        this._capExitBtn
+      ]);
+      this._captureBarEl.addEventListener('pointerenter', () => {
+        if (this._captureHideBarTimer) {
+          clearTimeout(this._captureHideBarTimer);
+          this._captureHideBarTimer = 0;
+        }
+      });
+      this._captureBarEl.addEventListener('pointerleave', () => {
+        if (this.captureMode) this._pokeCaptureBar(true);
+      });
+
+      this._captureCountdownEl = makeElement('div', { className: 'lp-capture-countdown' });
+
+      this.rootElement = makeElement('div', { className: 'lp-shell' }, [
+        this._fileInput,
+        this._projectFileInput,
+        topBar,
+        this._workspaceEl,
+        this._docsStageEl,
+        statusBar,
+        this._captureCountdownEl,
+        this._captureBarEl
+      ]);
+
+      this.rootElement.addEventListener('mousemove', (e) => {
+        if (!this.captureMode) return;
+        const nearBottom = e.clientY >= window.innerHeight - 92;
+        const isPlaying = this._isCapturePlaying();
+        if (!isPlaying || nearBottom) {
+          this._pokeCaptureBar(isPlaying);
+        }
+      });
+
+      parent.appendChild(this.rootElement);
+    }
 
   _initEngine() {
       this._scriptCardRefs = new Map();
+      this._loopCardRefs = new Map();
       this._scriptControls = null;
       this._draggingStepIndex = null;
+      this._activePlayheadSegId = null;
 
       this._syncScriptPlaybackUI = (evType = '') => {
-        const engine = this.looper?.script;
-        if (!engine) return;
-
-        if (this._scriptControls) {
-          const { runBtn, pauseBtn, stopBtn, totalSecEl } = this._scriptControls;
-          if (runBtn) {
-            runBtn.textContent = engine.isRunning && !engine.isPaused
-              ? '● Running…'
-              : (engine.isPaused ? '▶ Resume' : '▶ Run Script');
-          }
-          if (pauseBtn) {
-            pauseBtn.style.display = engine.isRunning ? '' : 'none';
-            pauseBtn.textContent = engine.isPaused ? '▶' : '⏸';
-          }
-          if (stopBtn) {
-            stopBtn.style.display = engine.isRunning ? '' : 'none';
-          }
-          if (totalSecEl) {
-            const totalSec = this.computeScriptDurationSec();
-            totalSecEl.textContent = totalSec > 0 ? `· ⏱ ${totalSec.toFixed(1)}s` : '';
-          }
-        }
-
-        const activeIdx = engine.isRunning ? engine.currentStepIndex : -1;
-        engine.steps.forEach((step, idx) => {
-          const ref = this._scriptCardRefs?.get(step.id);
-          if (!ref) return;
-          const isRunningThis = idx === activeIdx;
-          ref.card.classList.toggle('running', isRunningThis);
-
-          if (ref.livePill) {
-            if (!isRunningThis) {
-              ref.livePill.style.display = 'none';
-              ref.livePill.textContent = '';
-            } else {
-              ref.livePill.style.display = 'inline-flex';
-              if (engine.isWaitingGap) {
-                ref.livePill.textContent = engine.isPaused
-                  ? `⏸ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`
-                  : `⏳ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`;
-              } else if (step.type === 'segment') {
-                const seg = engine.resolveStepSegment(step);
-                const totalReps = step.repeats || seg?.repeatCount || 1;
-                ref.livePill.textContent = engine.isPaused
-                  ? `⏸ ${engine.currentRepeatIndex + 1}/${totalReps}`
-                  : `▶ ${engine.currentRepeatIndex + 1}/${totalReps}`;
-              } else {
-                ref.livePill.textContent = engine.isPaused ? '⏸' : '▶';
-              }
-            }
-          }
-
-          if (isRunningThis && evType === 'script:stepChange') {
-            try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
-          }
-        });
+        this._syncPlaybackIndicators(evType);
       };
 
       this.looper = VideoLooper.mount(this.videoEl, {
@@ -419,46 +523,132 @@ class Looper {
         mergeOverlapping: true,
         enableKeystrokes: true,
         onCueChange: (cue) => this._renderCueStage(cue),
+        onPopoverSyncClick: (seg) => {
+          if (!seg) return;
+          const engine = this.looper?.script;
+          const match = engine?.steps?.find(s => s.type === 'segment' && engine.resolveStepSegment(s)?.id === seg.id);
+          if (match) {
+            this.selectedStepId = match.id;
+            this.selectedLoopId = seg.id;
+            if (this.activeTab !== 'script') this._switchTab('script');
+            else this._renderSidebar();
+            const ref = this._scriptCardRefs?.get(match.id);
+            if (ref?.card) {
+              try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+            }
+          } else {
+            this.selectedLoopId = seg.id;
+            if (this.activeTab !== 'loops') this._switchTab('loops');
+            else this._renderSidebar();
+          }
+        },
         onStateChange: (ev) => {
           this._syncTabCounts();
           this._syncTransportUI();
-          if (ev.detail?.segment?.id) this.selectedLoopId = ev.detail.segment.id;
+
+          if (ev.type === 'playheadSegment' || ev.type === 'activeChange' || ev.type === 'loopRepeat') {
+            this._activePlayheadSegId = ev.detail?.segment?.id || null;
+            if (ev.detail?.segment?.id) this.selectedLoopId = ev.detail.segment.id;
+            this._syncPlaybackIndicators(ev.type);
+            return;
+          }
+
+          if (ev.detail?.segment?.id) {
+            this.selectedLoopId = ev.detail.segment.id;
+          }
+
+          if (ev.type === 'select' && ev.detail?.segment) {
+            const seg = ev.detail.segment;
+            this._activePlayheadSegId = seg.id;
+            const engine = this.looper?.script;
+            if (engine && !engine.isRunning) {
+              const curSel = engine.steps.find(s => s.id === this.selectedStepId);
+              const curResolved = curSel?.type === 'segment' ? engine.resolveStepSegment(curSel) : null;
+              if (!curResolved || curResolved.id !== seg.id) {
+                const firstMatch = engine.steps.find(s => s.type === 'segment' && engine.resolveStepSegment(s)?.id === seg.id);
+                if (firstMatch) this.selectedStepId = firstMatch.id;
+              }
+            }
+          }
+
           if (ev.type === 'script:visualState' || ev.type === 'script:stop' || ev.type === 'script:complete') {
             this._previewVisualState = null;
             this._applyStageVisualState(ev.detail?.visualState || this.looper?.script?.visualState);
           }
           if (['add', 'update', 'remove', 'reorder', 'clear', 'load', 'import', 'script:stepsChanged'].includes(ev.type)) {
             this._scheduleAutoSave();
+            if (this.looper?.timeline) this.looper.timeline.update();
           }
 
           if (ev.type.startsWith('script:') && ev.type !== 'script:stepsChanged') {
-            this._syncScriptPlaybackUI(ev.type);
+            this._syncPlaybackIndicators(ev.type);
             return;
           }
 
-          // Only skip full sidebar re-render while actively typing inside an input/textarea on an in-place 'update'.
-          // Structural changes (add, move, remove, clear, load) and <select> changes ALWAYS re-render so the DOM stays in exact sync!
           const activeEl = document.activeElement;
           const typingInTextField = Boolean(
             activeEl && this._sidebarBodyEl && this._sidebarBodyEl.contains(activeEl) &&
             (activeEl.tagName === 'TEXTAREA' || (activeEl.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'range'].includes(activeEl.type)))
           );
           if (typingInTextField && ev.type === 'script:stepsChanged' && ev.detail?.action === 'update') {
-            this._syncScriptPlaybackUI(ev.type);
+            this._syncPlaybackIndicators(ev.type);
             return;
           }
 
           this._renderSidebar();
+
+          if (ev.type === 'select' && ev.detail?.segment) {
+            this._scrollActiveCardIntoView();
+          }
         }
       });
 
-      const onEsc = (e) => {
-        if (e.key === 'Escape' && this._zoomPickerStepId) {
-          this.stopZoomTargetPicker();
+      const onKeyDown = (e) => {
+        if (e.key === 'Escape') {
+          if (this._zoomPickerStepId) {
+            this.stopZoomTargetPicker();
+            return;
+          }
+          if (this._captureCountdownTimer) {
+            this._cancelCaptureCountdown();
+            this._pokeCaptureBar(false);
+            this._syncCaptureControlsUI();
+            return;
+          }
+          if (this.captureMode && !document.fullscreenElement) {
+            this.exitCaptureMode();
+            return;
+          }
+        }
+        if (this.captureMode && (e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const tag = (e.target?.tagName || '').toUpperCase();
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+            e.preventDefault();
+            this._captureBarRevealed = !this._captureBarRevealed;
+            this._syncCaptureControlsUI();
+          }
         }
       };
-      window.addEventListener('keydown', onEsc);
-      this._cleanupFns.push(() => window.removeEventListener('keydown', onEsc));
+      window.addEventListener('keydown', onKeyDown);
+      this._cleanupFns.push(() => window.removeEventListener('keydown', onKeyDown));
+
+      const onResize = () => {
+        if (this.captureMode) {
+          this._updateCaptureStageGeometry();
+          this._syncCaptureControlsUI();
+        }
+      };
+      window.addEventListener('resize', onResize);
+      this._cleanupFns.push(() => window.removeEventListener('resize', onResize));
+
+      const onFsChange = () => {
+        if (this.captureMode) {
+          this._updateCaptureStageGeometry();
+          this._syncCaptureControlsUI();
+        }
+      };
+      document.addEventListener('fullscreenchange', onFsChange);
+      this._cleanupFns.push(() => document.removeEventListener('fullscreenchange', onFsChange));
 
       this._timeInterval = setInterval(() => this._syncTimecode(), 80);
       this._renderSidebar();
@@ -585,14 +775,25 @@ class Looper {
   }
 
   _onVideoLoaded() {
-    if (this.looper?.timeline) {
-      this.looper.timeline.show(true);
-      this.looper.timeline.reposition();
+      if (this.videoEl && this._fileBadgeEl) {
+        const vw = this.videoEl.videoWidth || 0;
+        const vh = this.videoEl.videoHeight || 0;
+        const label = this.videoMeta.name || 'Video';
+        this._fileBadgeEl.textContent = vw && vh
+          ? `🎞️ ${label} · ${vw}×${vh}`
+          : `🎞️ ${label}`;
+      }
+      if (this.looper?.timeline) {
+        this.looper.timeline.show(true);
+        this.looper.timeline.reposition();
+      }
+      if (this.captureMode) {
+        this._updateCaptureStageGeometry();
+        this._syncCaptureControlsUI();
+      }
+      this._syncTimecode();
+      this._syncTransportUI();
     }
-    this._syncTimecode();
-    this._syncTransportUI();
-  }
-
   async loadDemoClip() {
       if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {
         this._setStatus('Canvas MediaRecorder not supported — please drop an .mp4 file.');
@@ -761,78 +962,89 @@ class Looper {
   }
 
   _renderCueStage(cue) {
-        if (!this._cuePanelEl || !this._cueBodyEl) return;
+      if (!this._cuePanelEl || !this._cueBodyEl) return;
 
-        if (cue?.visualState) {
-          this._applyStageVisualState(cue.visualState);
-        }
+      if (cue?.visualState) {
+        this._applyStageVisualState(cue.visualState);
+      }
 
-        const showCurtain = Boolean(cue && cue.mode === 'script' && cue.isWaitingGap && cue.hideVideo);
-        if (this._videoCurtainEl) {
-          this._videoCurtainEl.classList.toggle('visible', showCurtain);
-          if (showCurtain) {
-            const pausedTag = cue.isPaused ? ' (Paused)' : '';
-            this._curtainTimerEl.textContent = `⏳ ${Number(cue.gapRemainingSec || 0).toFixed(1)}s`;
-            this._curtainSubEl.textContent = `Step ${(cue.stepIndex || 0) + 1}/${cue.totalSteps || 1} · Empty gap — screen blank${pausedTag}`;
-          }
-        }
-
-        if (this._gapStagePillEl && this._gapPillTextEl) {
-          const showHoldGapPill = Boolean(cue && cue.mode === 'script' && cue.isWaitingGap && !cue.hideVideo);
-          this._gapStagePillEl.classList.toggle('visible', showHoldGapPill);
-          if (showHoldGapPill) {
-            this._gapPillTextEl.textContent = cue.isPaused
-              ? `⏸ Gap ${Number(cue.gapRemainingSec || 0).toFixed(1)}s`
-              : `⏳ Gap ${Number(cue.gapRemainingSec || 0).toFixed(1)}s`;
-          }
-        }
-
-        if (!cue || (!cue.segment && !cue.html && !cue.isWaitingGap && cue.eventType === 'stop')) {
-          this._cuePanelEl.classList.remove('active');
-          this._cueTitleEl.textContent = '📄 Accompanying HTML / Cue Stage';
-          this._cueBadgeEl.textContent = 'Idle';
-          this._cueBadgeEl.className = 'lp-cue-pill';
-          return;
-        }
-
-        if (cue.eventType === 'complete') {
-          this._cuePanelEl.classList.remove('active');
-          this._cueTitleEl.textContent = '📄 Accompanying HTML / Cue Stage';
-          this._cueBadgeEl.textContent = '✓ Script Done';
-          this._cueBadgeEl.className = 'lp-cue-pill';
-          return;
-        }
-
-        const active = Boolean(cue.segment || cue.html || cue.isWaitingGap);
-        this._cuePanelEl.classList.toggle('active', active);
-
-        const title = cue.title || cue.segment?.name || 'Cue';
-        if (cue.mode === 'script') {
-          this._cueTitleEl.textContent = cue.isWaitingGap ? `⏳ ${title}` : `📜 ${title}`;
-          if (cue.isWaitingGap) {
-            this._cueBadgeEl.textContent = `${cue.hideVideo ? '🙈 ' : '⏸ '}${cue.isPaused ? 'Paused · ' : ''}${Number(cue.gapRemainingSec || 0).toFixed(1)}s`;
-            this._cueBadgeEl.className = 'lp-cue-pill wait';
-          } else {
-            this._cueBadgeEl.textContent = `Step ${(cue.stepIndex || 0) + 1}/${cue.totalSteps || 1} · Rep ${(cue.repeatIndex || 0) + 1}/${cue.totalRepeats || 1}`;
-            this._cueBadgeEl.className = 'lp-cue-pill';
-          }
-        } else {
-          this._cueTitleEl.textContent = cue.segment ? `🔁 ${title}` : '📄 Accompanying HTML / Cue Stage';
-          this._cueBadgeEl.textContent = cue.segment ? `${Looper.formatTime(cue.segment.start)} – ${Looper.formatTime(cue.segment.end)}` : 'Idle';
-          this._cueBadgeEl.className = 'lp-cue-pill';
-        }
-
-        if (cue.html && cue.html.trim()) {
-          this._cueBodyEl.innerHTML = Looper.sanitizeHtml(cue.html);
-        } else if (cue.segment || cue.isWaitingGap) {
-          this._cueBodyEl.innerHTML = '';
-          this._cueBodyEl.appendChild(makeElement('div', { className: 'lp-cue-empty' },
-            cue.isWaitingGap
-              ? (cue.hideVideo ? 'Empty gap — resting before next step…' : 'Holding frame during gap…')
-              : `Playing "${title}" — hover this segment on the timeline and click 📄 to attach HTML notes.`
-          ));
+      const showCurtain = Boolean(cue && cue.mode === 'script' && cue.isWaitingGap && cue.hideVideo);
+      if (this._videoCurtainEl) {
+        this._videoCurtainEl.classList.toggle('visible', showCurtain);
+        if (showCurtain) {
+          const pausedTag = cue.isPaused ? ' (Paused)' : '';
+          this._curtainTimerEl.textContent = `⏳ ${Number(cue.gapRemainingSec || 0).toFixed(1)}s`;
+          this._curtainSubEl.textContent = `Step ${(cue.stepIndex || 0) + 1}/${cue.totalSteps || 1} · Empty gap — screen blank${pausedTag}`;
         }
       }
+
+      if (this._gapStagePillEl && this._gapPillTextEl) {
+        const showHoldGapPill = Boolean(cue && cue.mode === 'script' && cue.isWaitingGap && !cue.hideVideo);
+        this._gapStagePillEl.classList.toggle('visible', showHoldGapPill);
+        if (showHoldGapPill) {
+          this._gapPillTextEl.textContent = cue.isPaused
+            ? `⏸ Gap ${Number(cue.gapRemainingSec || 0).toFixed(1)}s`
+            : `⏳ Gap ${Number(cue.gapRemainingSec || 0).toFixed(1)}s`;
+        }
+      }
+
+      if (this._captureCueOverlayEl) {
+        const hasHtml = Boolean(cue && cue.html && cue.html.trim() && cue.eventType !== 'stop' && cue.eventType !== 'complete');
+        if (hasHtml) {
+          this._captureCueOverlayEl.innerHTML = Looper.sanitizeHtml(cue.html);
+          this._captureCueOverlayEl.classList.add('has-content');
+        } else {
+          this._captureCueOverlayEl.innerHTML = '';
+          this._captureCueOverlayEl.classList.remove('has-content');
+        }
+      }
+
+      if (!cue || (!cue.segment && !cue.html && !cue.isWaitingGap && cue.eventType === 'stop')) {
+        this._cuePanelEl.classList.remove('active');
+        this._cueTitleEl.textContent = '📄 Accompanying HTML / Cue Stage';
+        this._cueBadgeEl.textContent = 'Idle';
+        this._cueBadgeEl.className = 'lp-cue-pill';
+        return;
+      }
+
+      if (cue.eventType === 'complete') {
+        this._cuePanelEl.classList.remove('active');
+        this._cueTitleEl.textContent = '📄 Accompanying HTML / Cue Stage';
+        this._cueBadgeEl.textContent = '✓ Script Done';
+        this._cueBadgeEl.className = 'lp-cue-pill';
+        return;
+      }
+
+      const active = Boolean(cue.segment || cue.html || cue.isWaitingGap);
+      this._cuePanelEl.classList.toggle('active', active);
+
+      const title = cue.title || cue.segment?.name || 'Cue';
+      if (cue.mode === 'script') {
+        this._cueTitleEl.textContent = cue.isWaitingGap ? `⏳ ${title}` : `📜 ${title}`;
+        if (cue.isWaitingGap) {
+          this._cueBadgeEl.textContent = `${cue.hideVideo ? '🙈 ' : '⏸ '}${cue.isPaused ? 'Paused · ' : ''}${Number(cue.gapRemainingSec || 0).toFixed(1)}s`;
+          this._cueBadgeEl.className = 'lp-cue-pill wait';
+        } else {
+          this._cueBadgeEl.textContent = `Step ${(cue.stepIndex || 0) + 1}/${cue.totalSteps || 1} · Rep ${(cue.repeatIndex || 0) + 1}/${cue.totalRepeats || 1}`;
+          this._cueBadgeEl.className = 'lp-cue-pill';
+        }
+      } else {
+        this._cueTitleEl.textContent = cue.segment ? `🔁 ${title}` : '📄 Accompanying HTML / Cue Stage';
+        this._cueBadgeEl.textContent = cue.segment ? `${Looper.formatTime(cue.segment.start)} – ${Looper.formatTime(cue.segment.end)}` : 'Idle';
+        this._cueBadgeEl.className = 'lp-cue-pill';
+      }
+
+      if (cue.html && cue.html.trim()) {
+        this._cueBodyEl.innerHTML = Looper.sanitizeHtml(cue.html);
+      } else if (cue.segment || cue.isWaitingGap) {
+        this._cueBodyEl.innerHTML = '';
+        this._cueBodyEl.appendChild(makeElement('div', { className: 'lp-cue-empty' },
+          cue.isWaitingGap
+            ? (cue.hideVideo ? 'Empty gap — resting before next step…' : 'Holding frame during gap…')
+            : `Playing "${title}" — hover this segment on the timeline and click 📄 to attach HTML notes.`
+        ));
+      }
+    }
   _syncTabCounts() {
     const lc = this.looper?.segments?.segments?.length || 0;
     const sc = this.looper?.script?.steps?.length || 0;
@@ -852,11 +1064,14 @@ class Looper {
       const prevScroll = this._sidebarBodyEl.scrollTop;
       this._syncTabCounts();
       this._sidebarBodyEl.innerHTML = '';
-      if (this.activeTab === 'script') this._renderScriptTab();
-      else this._renderLoopsTab();
+      if (this.activeTab === 'script') {
+        this._renderScriptTab();
+        this._syncPlaybackIndicators('render-script');
+      } else {
+        this._renderLoopsTab();
+      }
       this._sidebarBodyEl.scrollTop = prevScroll;
     }
-
   _handleDropIntoScript(ev, insertAt = null) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1143,8 +1358,11 @@ class Looper {
 
   _renderLoopsTab() {
       const segs = this.looper.segments.segments;
+      const engine = this.looper.script;
+      this._loopCardRefs = new Map();
+
       const note = makeElement('div', { className: 'lp-card-meta', style: { lineHeight: '1.4' } },
-        'Click any segment to jump to it on the timeline & open its edit popover, or drag it into Script.'
+        'Click any segment to jump the video & highlight its timeline popover, or drag it into Script.'
       );
       const listEl = makeElement('div', { className: 'lp-list' });
 
@@ -1152,28 +1370,39 @@ class Looper {
         listEl.appendChild(makeElement('div', { className: 'lp-cue-empty' }, 'No segments yet. Press L while watching to grab one.'));
       } else {
         segs.forEach((seg, idx) => {
+          const livePill = makeElement('span', { className: 'lp-live-pill', style: { display: 'none' } }, '');
+          const stepNums = [];
+          engine?.steps?.forEach((st, si) => {
+            if (st.type === 'segment' && engine.resolveStepSegment(st)?.id === seg.id) stepNums.push(si + 1);
+          });
+
           const card = makeElement('div', {
             draggable: 'true',
             className: 'lp-card' + (seg.id === this.selectedLoopId ? ' selected' : ''),
+            style: { '--card-accent': seg.color || '#00f2fe' },
             onclick: () => {
-              if (this.looper?.script?.isRunning && !this.looper.script.isPaused) {
-                this.looper.script.pause();
-              }
-              this.selectedLoopId = seg.id;
-              this.looper.segments.selectSegment(seg.id, { seek: true, play: false });
-              this.looper.timeline?.updateIndicatorPosition?.();
-              this.looper.timeline?._showSegmentPopover?.(seg, { pin: true });
+              this.syncSelectionToSegment(seg.id, {
+                seek: true,
+                play: false,
+                openPopover: true,
+                highlightPopover: true
+              });
             }
           }, [
             makeElement('div', { className: 'lp-row' }, [
               makeElement('span', { className: 'lp-grip', title: 'Drag to Script' }, '⋮⋮'),
               makeElement('span', { className: 'lp-swatch', style: { background: seg.color } }),
               makeElement('span', { className: 'lp-card-name' }, seg.name || `Loop ${idx + 1}`),
+              stepNums.length ? makeElement('span', {
+                className: 'lp-type-pill',
+                title: `Used in Script step(s) ${stepNums.map(n => '#' + n).join(', ')}`
+              }, stepNums.map(n => `#${n}`).join(',')) : null,
               makeElement('span', {
                 className: 'lp-card-meta',
                 title: `${Looper.formatTime(seg.start)}–${Looper.formatTime(seg.end)} (${seg.duration.toFixed(2)}s)`,
                 style: { color: '#7dd3fc', whiteSpace: 'nowrap' }
               }, `${seg.duration.toFixed(1)}s${seg.repeatCount > 1 ? ` ×${seg.repeatCount}` : ''}`),
+              livePill,
               makeElement('button', {
                 className: 'lp-btn sm go', title: 'Add to Script',
                 onclick: (e) => {
@@ -1182,18 +1411,20 @@ class Looper {
                   this._switchTab('script');
                 }
               }, '+Script')
-            ])
+            ].filter(Boolean))
           ]);
           card.addEventListener('dragstart', (ev) => {
             ev.dataTransfer.setData('application/x-luno-looper-segment', seg.id);
             ev.dataTransfer.setData('text/plain', seg.name || seg.id);
             ev.dataTransfer.effectAllowed = 'copy';
           });
+          this._loopCardRefs.set(seg.id, { card, livePill });
           listEl.appendChild(card);
         });
       }
 
       this._sidebarBodyEl.append(note, listEl);
+      this._syncPlaybackIndicators('render-loops');
     }
   exportProject() {
     return this.looper.exportProject({ videoName: this.videoMeta.name || '' });
@@ -1319,16 +1550,20 @@ class Looper {
   }
 
   destroy() {
-    if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = 0; }
-    if (this._timeInterval) { clearInterval(this._timeInterval); this._timeInterval = null; }
-    for (const fn of this._cleanupFns.splice(0)) { try { fn(); } catch (_) {} }
-    if (this.looper) { try { this.looper.destroy(); } catch (_) {} this.looper = null; }
-    if (this.videoMeta.isObjectUrl && this.videoMeta.url) { try { URL.revokeObjectURL(this.videoMeta.url); } catch (_) {} }
-    if (this._reader) { try { this._reader.destroy?.(); } catch (_) {} this._reader = null; }
-    if (this.rootElement?.parentElement) this.rootElement.parentElement.removeChild(this.rootElement);
-    this.rootElement = null;
-  }
-
+      if (this.captureMode) {
+        try { this.exitCaptureMode(); } catch (_) {}
+      }
+      this._cancelCaptureCountdown();
+      if (this._captureHideBarTimer) { clearTimeout(this._captureHideBarTimer); this._captureHideBarTimer = 0; }
+      if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = 0; }
+      if (this._timeInterval) { clearInterval(this._timeInterval); this._timeInterval = null; }
+      for (const fn of this._cleanupFns.splice(0)) { try { fn(); } catch (_) {} }
+      if (this.looper) { try { this.looper.destroy(); } catch (_) {} this.looper = null; }
+      if (this.videoMeta.isObjectUrl && this.videoMeta.url) { try { URL.revokeObjectURL(this.videoMeta.url); } catch (_) {} }
+      if (this._reader) { try { this._reader.destroy?.(); } catch (_) {} this._reader = null; }
+      if (this.rootElement?.parentElement) this.rootElement.parentElement.removeChild(this.rootElement);
+      this.rootElement = null;
+    }
   computeScriptDurationSec() {
       const engine = this.looper?.script;
       if (!engine || !engine.steps.length) return 0;
@@ -1575,6 +1810,9 @@ class Looper {
   _renderScriptCard(step, idx, engine, dropZone) {
       const isRunningThis = engine.isRunning && engine.currentStepIndex === idx;
       const isSel = step.id === this.selectedStepId;
+      const seg = step.type === 'segment' ? engine.resolveStepSegment(step) : null;
+      const isPlayheadThis = Boolean(!engine.isRunning && seg && this._activePlayheadSegId === seg.id);
+      const isLinkedSelected = Boolean(this.selectedLoopId && seg && seg.id === this.selectedLoopId && !isSel && !isRunningThis);
 
       const typeClsMap = {
         segment: '',
@@ -1587,19 +1825,36 @@ class Looper {
 
       const card = makeElement('div', {
         draggable: 'true',
-        className: 'lp-card' + (typeClsMap[step.type] || '') + (isRunningThis ? ' running' : (isSel ? ' selected' : '')),
+        className: 'lp-card'
+          + (typeClsMap[step.type] || '')
+          + (isRunningThis ? ' running' : (isSel ? ' selected' : ''))
+          + (isPlayheadThis ? ' playhead-active' : '')
+          + (isLinkedSelected ? ' linked-segment' : ''),
         onclick: () => {
           this.selectedStepId = step.id;
           if (step.type === 'segment') {
-            const seg = engine.resolveStepSegment(step);
-            if (seg) {
+            const targetSeg = engine.resolveStepSegment(step);
+            if (targetSeg) {
               if (engine.isRunning && !engine.isPaused) {
-                engine.pause();
+                this.selectedLoopId = targetSeg.id;
+                engine.jumpToStep(idx);
+                if (!this.captureMode) {
+                  this.looper.timeline?.syncPopoverToSegment?.(targetSeg, { openIfHidden: true, pin: true, highlight: true });
+                }
+                this._renderSidebar();
+                return;
               }
-              this.selectedLoopId = seg.id;
-              this.looper.segments.selectSegment(seg.id, { seek: true, play: false });
-              this.looper.timeline?.updateIndicatorPosition?.();
-              this.looper.timeline?._showSegmentPopover?.(seg, { pin: true });
+              if (engine.isRunning && engine.isPaused) {
+                engine.currentStepIndex = idx;
+                engine.currentRepeatIndex = 0;
+              }
+              this.syncSelectionToSegment(targetSeg.id, {
+                stepId: step.id,
+                seek: true,
+                play: false,
+                openPopover: true,
+                highlightPopover: true
+              });
               return;
             }
           }
@@ -1678,16 +1933,20 @@ class Looper {
       });
 
       const livePill = makeElement('span', {
-        className: 'lp-live-pill',
-        style: { display: isRunningThis ? 'inline-flex' : 'none' }
-      }, isRunningThis ? '▶' : '');
+        className: 'lp-live-pill' + (isPlayheadThis && !isRunningThis ? ' playhead' : ''),
+        style: { display: (isRunningThis || isPlayheadThis) ? 'inline-flex' : 'none' }
+      }, isRunningThis ? '▶' : (isPlayheadThis ? '● Here' : ''));
 
       this._scriptCardRefs.set(step.id, { card, livePill });
 
       const playFromBtn = makeElement('button', {
         className: 'lp-btn xs go',
         title: 'Play script from here',
-        onclick: (e) => { e.stopPropagation(); engine.play(idx); }
+        onclick: (e) => {
+          e.stopPropagation();
+          this.selectedStepId = step.id;
+          engine.play(idx);
+        }
       }, '▶');
 
       const dupBtn = makeElement('button', {
@@ -1889,7 +2148,6 @@ class Looper {
       }
 
       // Default: SEGMENT card
-      const seg = engine.resolveStepSegment(step);
       const label = seg?.name || step.loopName || 'Missing Segment';
       const reps = step.repeats || seg?.repeatCount || 1;
       const rate = step.playbackRate || seg?.playbackRate || 1;
@@ -2214,6 +2472,496 @@ class Looper {
         );
         return box;
       }
+
+  _isCapturePlaying() {
+      const eng = this.looper?.script;
+      if (eng?.isRunning && !eng.isPaused) return true;
+      const vid = this.looper?.video?.currentVideo;
+      return Boolean(vid && !vid.paused);
+    }
+
+  _pickDefaultCaptureSizeMode() {
+      const vw = this.videoEl?.videoWidth || 0;
+      const vh = this.videoEl?.videoHeight || 0;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const winW = window.innerWidth;
+      const winH = window.innerHeight;
+      if (!vw || !vh) return 'fit';
+      if (dpr > 1.05 && (vw / dpr) <= winW && (vh / dpr) <= winH) {
+        return 'retina';
+      }
+      if (vw <= winW && vh <= winH) {
+        return 'native';
+      }
+      return 'fit';
+    }
+
+  enterCaptureMode({ fullscreen = false } = {}) {
+      if (this.activeView !== 'stage') this.switchView('stage');
+      if (this._zoomPickerStepId) this.stopZoomTargetPicker();
+      this.looper?.timeline?._hidePopover?.(true);
+
+      this.captureMode = true;
+      if (this.captureSizeMode === 'auto') {
+        this.captureSizeMode = this._pickDefaultCaptureSizeMode();
+      }
+      this._captureBarRevealed = true;
+
+      if (typeof LooperKeystrokeHandler !== 'undefined') {
+        if (this._savedKeystrokeShowCommand === null) {
+          this._savedKeystrokeShowCommand = LooperKeystrokeHandler.showCommand;
+        }
+        LooperKeystrokeHandler.showCommand = !this.captureCleanHud;
+      }
+
+      this.rootElement?.classList.add('capture-mode');
+      this._updateCaptureStageGeometry();
+      this._syncCaptureControlsUI();
+
+      if (fullscreen) {
+        this.toggleCaptureFullscreen(true);
+      }
+    }
+
+  exitCaptureMode() {
+      this._cancelCaptureCountdown();
+      if (this._captureHideBarTimer) {
+        clearTimeout(this._captureHideBarTimer);
+        this._captureHideBarTimer = 0;
+      }
+      this.captureMode = false;
+      this.rootElement?.classList.remove(
+        'capture-mode', 'capture-clean', 'capture-guide', 'capture-playing',
+        'capture-show-cues', 'capture-bar-hidden', 'capture-hide-cursor'
+      );
+
+      if (this._videoStageEl) {
+        this._videoStageEl.style.width = '';
+        this._videoStageEl.style.height = '';
+      }
+
+      if (typeof LooperKeystrokeHandler !== 'undefined' && this._savedKeystrokeShowCommand !== null) {
+        LooperKeystrokeHandler.showCommand = this._savedKeystrokeShowCommand;
+        this._savedKeystrokeShowCommand = null;
+      }
+
+      if (document.fullscreenElement) {
+        try { document.exitFullscreen?.().catch?.(() => {}); } catch (_) {}
+      }
+
+      if (this.looper?.timeline) {
+        setTimeout(() => this.looper?.timeline?.reposition?.(), 60);
+      }
+    }
+
+  toggleCaptureMode() {
+      if (this.captureMode) this.exitCaptureMode();
+      else this.enterCaptureMode();
+    }
+
+  setCaptureSizeMode(mode) {
+      if (!['fit', 'native', 'retina'].includes(mode)) return;
+      this.captureSizeMode = mode;
+      this._updateCaptureStageGeometry();
+      this._syncCaptureControlsUI();
+    }
+
+  toggleCaptureFullscreen(forceEnter = null) {
+      const isFs = Boolean(document.fullscreenElement);
+      const wantFs = forceEnter !== null ? Boolean(forceEnter) : !isFs;
+      if (wantFs && !isFs) {
+        const target = this.rootElement || document.documentElement;
+        try {
+          const p = target.requestFullscreen?.();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) {}
+      } else if (!wantFs && isFs) {
+        try {
+          const p = document.exitFullscreen?.();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) {}
+      }
+    }
+
+  _updateCaptureStageGeometry() {
+      if (!this.captureMode || !this._videoStageEl) return;
+      const vw = this.videoEl?.videoWidth || 0;
+      const vh = this.videoEl?.videoHeight || 0;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const winW = window.innerWidth;
+      const winH = window.innerHeight;
+
+      if (!vw || !vh) {
+        this._videoStageEl.style.width = `${Math.min(winW, Math.round(winH * 16 / 9))}px`;
+        this._videoStageEl.style.height = `${Math.min(winH, Math.round(winW * 9 / 16))}px`;
+        this._lastCaptureGeom = null;
+        return;
+      }
+
+      const mode = this.captureSizeMode === 'auto' ? this._pickDefaultCaptureSizeMode() : this.captureSizeMode;
+      let targetW;
+      let targetH;
+
+      if (mode === 'retina') {
+        targetW = Math.max(1, Math.round(vw / dpr));
+        targetH = Math.max(1, Math.round(vh / dpr));
+      } else if (mode === 'native') {
+        targetW = vw;
+        targetH = vh;
+      } else {
+        const scale = Math.min(winW / vw, winH / vh);
+        targetW = Math.max(1, Math.round(vw * scale));
+        targetH = Math.max(1, Math.round(vh * scale));
+      }
+
+      this._videoStageEl.style.width = `${targetW}px`;
+      this._videoStageEl.style.height = `${targetH}px`;
+
+      const physW = Math.round(targetW * dpr);
+      const physH = Math.round(targetH * dpr);
+      const fitsScreen = targetW <= winW && targetH <= winH;
+      this._lastCaptureGeom = { vw, vh, dpr, mode, targetW, targetH, physW, physH, fitsScreen };
+    }
+
+  _syncCaptureControlsUI() {
+      if (!this.captureMode || !this.rootElement) return;
+      const isPlaying = this._isCapturePlaying();
+      const isCountingDown = Boolean(this._captureCountdownTimer);
+      const hideBar = !this._captureBarRevealed || isCountingDown;
+      const showGuideNow = this.captureShowGuide && !isPlaying && !isCountingDown;
+
+      this.rootElement.classList.toggle('capture-clean', this.captureCleanHud);
+      this.rootElement.classList.toggle('capture-guide', showGuideNow);
+      this.rootElement.classList.toggle('capture-playing', isPlaying);
+      this.rootElement.classList.toggle('capture-show-cues', this.captureShowCues);
+      this.rootElement.classList.toggle('capture-bar-hidden', hideBar);
+      this.rootElement.classList.toggle('capture-hide-cursor', this.captureCleanHud && isPlaying && hideBar);
+
+      const g = this._lastCaptureGeom;
+      if (this._capResBadgeEl) {
+        if (!g) {
+          this._capResBadgeEl.textContent = 'No video loaded';
+        } else {
+          const lossless = g.physW >= g.vw && g.physH >= g.vh;
+          const fitTag = g.fitsScreen ? '' : ' · ⚠ Scroll/Fit';
+          const dprNote = g.dpr > 1.05
+            ? `→ ${g.targetW}×${g.targetH} CSS (${g.physW}×${g.physH}px @${g.dpr.toFixed(1).replace(/\.0$/, '')}×)`
+            : `→ ${g.targetW}×${g.targetH}px`;
+          this._capResBadgeEl.textContent = `${lossless ? '✓ ' : ''}${g.vw}×${g.vh} ${dprNote}${fitTag}`;
+          this._capResBadgeEl.style.color = !g.fitsScreen ? '#fde68a' : (lossless ? '#7ee787' : '#7dd3fc');
+        }
+      }
+
+      const mode = this.captureSizeMode;
+      this._capFitBtn?.classList.toggle('active', mode === 'fit');
+      this._capRetinaBtn?.classList.toggle('active', mode === 'retina');
+      this._capNativeBtn?.classList.toggle('active', mode === 'native');
+      if (this._capRetinaBtn) {
+        const dpr = window.devicePixelRatio || 1;
+        this._capRetinaBtn.style.display = dpr > 1.05 ? '' : 'none';
+      }
+
+      if (this._capFullscreenBtn) {
+        const isFs = Boolean(document.fullscreenElement);
+        this._capFullscreenBtn.textContent = isFs ? '⛶ Exit FS' : '⛶ Fullscreen';
+        this._capFullscreenBtn.classList.toggle('active', isFs);
+      }
+
+      this._capGuideBtn?.classList.toggle('active', this.captureShowGuide);
+      this._capCleanBtn?.classList.toggle('active', this.captureCleanHud);
+      this._capCuesBtn?.classList.toggle('active', this.captureShowCues);
+
+      if (this._capPlayNowBtn) {
+        this._capPlayNowBtn.textContent = isPlaying ? '⏸ Pause' : '▶ Play';
+      }
+      if (this._capRun3sBtn) {
+        const hasSteps = Boolean(this.looper?.script?.steps?.length);
+        this._capRun3sBtn.style.display = hasSteps ? '' : 'none';
+        this._capRun3sBtn.textContent = isCountingDown ? `⏳ ${this._captureCountdownLeft}s…` : '▶ Run (3s)';
+      }
+    }
+
+  _pokeCaptureBar(autoHide = true) {
+      if (!this.captureMode) return;
+      this._captureBarRevealed = true;
+      this._syncCaptureControlsUI();
+      if (this._captureHideBarTimer) {
+        clearTimeout(this._captureHideBarTimer);
+        this._captureHideBarTimer = 0;
+      }
+      if (autoHide && this._isCapturePlaying()) {
+        this._captureHideBarTimer = setTimeout(() => {
+          this._captureHideBarTimer = 0;
+          if (this.captureMode && this._isCapturePlaying()) {
+            this._captureBarRevealed = false;
+            this._syncCaptureControlsUI();
+          }
+        }, 1800);
+      }
+    }
+
+  _cancelCaptureCountdown() {
+      if (this._captureCountdownTimer) {
+        clearInterval(this._captureCountdownTimer);
+        this._captureCountdownTimer = 0;
+      }
+      this._captureCountdownLeft = 0;
+      if (this._captureCountdownEl) {
+        this._captureCountdownEl.classList.remove('visible');
+        this._captureCountdownEl.textContent = '';
+      }
+    }
+
+  startCaptureScriptCountdown(seconds = 3) {
+      const eng = this.looper?.script;
+      if (!eng || !eng.steps.length) {
+        this._setStatus('Add at least one step to Script first.');
+        return;
+      }
+      this._cancelCaptureCountdown();
+      if (eng.isRunning) eng.stop({ pauseVideo: true });
+
+      let left = Math.max(1, Math.round(seconds));
+      this._captureCountdownLeft = left;
+      this._captureBarRevealed = false;
+      if (this._captureCountdownEl) {
+        this._captureCountdownEl.textContent = String(left);
+        this._captureCountdownEl.classList.add('visible');
+      }
+      this._syncCaptureControlsUI();
+
+      this._captureCountdownTimer = setInterval(() => {
+        left -= 1;
+        this._captureCountdownLeft = left;
+        if (left <= 0) {
+          this._cancelCaptureCountdown();
+          this._captureBarRevealed = false;
+          eng.play(0);
+          this._syncCaptureControlsUI();
+        } else if (this._captureCountdownEl) {
+          this._captureCountdownEl.textContent = String(left);
+          this._syncCaptureControlsUI();
+        }
+      }, 1000);
+    }
+
+  _scrollActiveCardIntoView() {
+      if (this.activeTab === 'script' && this.selectedStepId) {
+        const ref = this._scriptCardRefs?.get(this.selectedStepId);
+        if (ref?.card) {
+          try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+        }
+      } else if (this.activeTab === 'loops' && this.selectedLoopId) {
+        const ref = this._loopCardRefs?.get(this.selectedLoopId);
+        if (ref?.card) {
+          try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+        }
+      }
+    }
+
+  syncSelectionToSegment(segId, {
+      stepId = null,
+      seek = true,
+      play = false,
+      openPopover = true,
+      highlightPopover = true
+    } = {}) {
+      const seg = this.looper?.segments?.getById(segId);
+      if (!seg) return null;
+      const engine = this.looper?.script;
+
+      if (stepId) {
+        this.selectedStepId = stepId;
+      } else if (engine && !engine.isRunning) {
+        const curSel = engine.steps.find(s => s.id === this.selectedStepId);
+        const curResolved = curSel?.type === 'segment' ? engine.resolveStepSegment(curSel) : null;
+        if (!curResolved || curResolved.id !== seg.id) {
+          const match = engine.steps.find(s => s.type === 'segment' && engine.resolveStepSegment(s)?.id === seg.id);
+          if (match) this.selectedStepId = match.id;
+        }
+      }
+
+      this.selectedLoopId = seg.id;
+      this._activePlayheadSegId = seg.id;
+
+      if (engine?.isRunning && !engine.isPaused) {
+        engine.pause();
+      }
+
+      this.looper.segments.selectSegment(seg.id, { seek, play });
+      this.looper.timeline?.updateIndicatorPosition?.();
+      if (openPopover && !this.captureMode) {
+        this.looper.timeline?.syncPopoverToSegment?.(seg, {
+          openIfHidden: true,
+          pin: true,
+          highlight: highlightPopover
+        });
+      }
+      this._syncPlaybackIndicators('manual-select');
+      return seg;
+    }
+
+  _syncPlaybackIndicators(evType = '') {
+      const engine = this.looper?.script;
+      const video = this.looper?.video?.currentVideo;
+      const segments = this.looper?.segments?.segments || [];
+      if (!engine) return;
+
+      if (this._scriptControls) {
+        const { runBtn, pauseBtn, stopBtn, totalSecEl } = this._scriptControls;
+        if (runBtn) {
+          runBtn.textContent = engine.isRunning && !engine.isPaused
+            ? '● Running…'
+            : (engine.isPaused ? '▶ Resume' : '▶ Run Script');
+        }
+        if (pauseBtn) {
+          pauseBtn.style.display = engine.isRunning ? '' : 'none';
+          pauseBtn.textContent = engine.isPaused ? '▶' : '⏸';
+        }
+        if (stopBtn) {
+          stopBtn.style.display = engine.isRunning ? '' : 'none';
+        }
+        if (totalSecEl) {
+          const totalSec = this.computeScriptDurationSec();
+          totalSecEl.textContent = totalSec > 0 ? `· ⏱ ${totalSec.toFixed(1)}s` : '';
+        }
+      }
+
+      if (this.captureMode) {
+        if (evType === 'script:stop' || evType === 'script:complete' || evType === 'script:pause') {
+          this._pokeCaptureBar(false);
+        } else if (evType === 'script:stepChange' || evType === 'script:resume') {
+          if (this.captureCleanHud && engine.isRunning && !engine.isPaused) {
+            this._captureBarRevealed = false;
+          }
+        }
+        this._syncCaptureControlsUI();
+      }
+
+      const activeStepIdx = engine.isRunning ? engine.currentStepIndex : -1;
+      const activeInfo = engine.isRunning ? engine.getActiveStepInfo?.() : null;
+      const scriptSegId = activeInfo?.segment?.id || null;
+
+      const curTime = video ? (video.currentTime || 0) : -1;
+      const playheadSeg = !engine.isRunning && curTime >= 0
+        ? (segments.find(s => s.contains(curTime)) || null)
+        : null;
+      const playheadSegId = playheadSeg?.id || null;
+      const isVideoPlaying = Boolean(video && !video.paused);
+      const isLoopActive = Boolean(this.looper?.video && !this.looper.video.isLoopPaused);
+
+      // 1. Update Script cards
+      engine.steps.forEach((step, idx) => {
+        const ref = this._scriptCardRefs?.get(step.id);
+        if (!ref) return;
+        const resolvedSeg = step.type === 'segment' ? engine.resolveStepSegment(step) : null;
+        const isRunningThis = idx === activeStepIdx;
+        const isPlayheadThis = !engine.isRunning && Boolean(playheadSegId && resolvedSeg && resolvedSeg.id === playheadSegId);
+        const isLinkedSelected = Boolean(
+          this.selectedLoopId &&
+          resolvedSeg &&
+          resolvedSeg.id === this.selectedLoopId &&
+          step.id !== this.selectedStepId &&
+          !isRunningThis
+        );
+
+        ref.card.classList.toggle('running', isRunningThis);
+        ref.card.classList.toggle('playhead-active', isPlayheadThis);
+        ref.card.classList.toggle('linked-segment', isLinkedSelected);
+
+        if (ref.livePill) {
+          ref.livePill.classList.remove('playhead');
+          if (isRunningThis) {
+            ref.livePill.style.display = 'inline-flex';
+            if (engine.isWaitingGap) {
+              ref.livePill.textContent = engine.isPaused
+                ? `⏸ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`
+                : `⏳ ${Number(engine.gapRemainingSec || 0).toFixed(1)}s`;
+            } else if (step.type === 'segment') {
+              const totalReps = step.repeats || resolvedSeg?.repeatCount || 1;
+              ref.livePill.textContent = engine.isPaused
+                ? `⏸ ${engine.currentRepeatIndex + 1}/${totalReps}`
+                : `▶ ${engine.currentRepeatIndex + 1}/${totalReps}`;
+            } else {
+              ref.livePill.textContent = engine.isPaused ? '⏸' : '▶';
+            }
+          } else if (isPlayheadThis) {
+            ref.livePill.style.display = 'inline-flex';
+            ref.livePill.classList.add('playhead');
+            if (isLoopActive && resolvedSeg) {
+              const rep = (this.looper.video.currentPlayCount || 0) + 1;
+              ref.livePill.textContent = isVideoPlaying
+                ? `🔁 ${rep}/${resolvedSeg.repeatCount}`
+                : `⏸ ${rep}/${resolvedSeg.repeatCount}`;
+            } else {
+              ref.livePill.textContent = isVideoPlaying ? '● Playing' : '● Here';
+            }
+          } else {
+            ref.livePill.style.display = 'none';
+            ref.livePill.textContent = '';
+          }
+        }
+
+        if ((isRunningThis && evType === 'script:stepChange') || (isPlayheadThis && (evType === 'playheadSegment' || evType === 'activeChange'))) {
+          try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+        }
+      });
+
+      // 2. Update Segments tab cards
+      segments.forEach((seg) => {
+        const ref = this._loopCardRefs?.get(seg.id);
+        if (!ref) return;
+        const isScriptThis = Boolean(scriptSegId && scriptSegId === seg.id);
+        const isPlayheadThis = Boolean(!engine.isRunning && playheadSegId && playheadSegId === seg.id);
+        const isSel = seg.id === this.selectedLoopId;
+
+        ref.card.classList.toggle('running', isScriptThis);
+        ref.card.classList.toggle('playhead-active', isPlayheadThis);
+        ref.card.classList.toggle('selected', isSel && !isScriptThis);
+
+        if (ref.livePill) {
+          ref.livePill.classList.remove('playhead');
+          if (isScriptThis) {
+            ref.livePill.style.display = 'inline-flex';
+            ref.livePill.textContent = engine.isPaused
+              ? `⏸ #${activeStepIdx + 1} · ${engine.currentRepeatIndex + 1}/${activeInfo.totalRepeats}`
+              : `▶ #${activeStepIdx + 1} · ${engine.currentRepeatIndex + 1}/${activeInfo.totalRepeats}`;
+          } else if (isPlayheadThis) {
+            ref.livePill.style.display = 'inline-flex';
+            ref.livePill.classList.add('playhead');
+            if (isLoopActive) {
+              const rep = (this.looper.video.currentPlayCount || 0) + 1;
+              ref.livePill.textContent = isVideoPlaying
+                ? `🔁 ${rep}/${seg.repeatCount}`
+                : `⏸ ${rep}/${seg.repeatCount}`;
+            } else {
+              ref.livePill.textContent = isVideoPlaying ? '● Playing' : '● Here';
+            }
+          } else {
+            ref.livePill.style.display = 'none';
+            ref.livePill.textContent = '';
+          }
+        }
+
+        if ((isScriptThis && evType === 'script:stepChange') || (isPlayheadThis && (evType === 'playheadSegment' || evType === 'activeChange'))) {
+          try { ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+        }
+      });
+
+      // 3. Keep open Segment Popover synced to whichever segment is currently active
+      if (!this.captureMode && this.looper?.timeline) {
+        const liveSeg = activeInfo?.segment || playheadSeg || null;
+        if (liveSeg && ['script:stepChange', 'script:repeat', 'playheadSegment', 'activeChange', 'loopRepeat'].includes(evType)) {
+          this.looper.timeline.syncPopoverToSegment(liveSeg, {
+            openIfHidden: false,
+            highlight: evType === 'script:stepChange' || evType === 'activeChange'
+          });
+        } else if (this.looper.timeline._popoverSegId) {
+          const popSeg = this.looper.segments.getById(this.looper.timeline._popoverSegId);
+          if (popSeg) this.looper.timeline._refreshPopoverLiveFields(popSeg);
+        }
+      }
+    }
 }
 
 globalThis.Looper = Looper;

@@ -353,6 +353,9 @@ class VideoController {
             if (this.app && typeof this.app._emitCueForSegment === 'function') {
               this.app._emitCueForSegment(soloSeg, { source: 'solo' });
             }
+            if (this.app && typeof this.app._notifyStateChange === 'function') {
+              this.app._notifyStateChange('playheadSegment', { segment: soloSeg, index: soloIdx, mode: 'solo' });
+            }
           }
           if (currentTime >= soloSeg.times[1] - 0.015 || isEnded || currentTime < soloSeg.times[0] - 0.05) {
             this.seekTo(soloSeg.times[0]);
@@ -365,18 +368,28 @@ class VideoController {
         }
       }
 
-      // 3. Accompanying HTML cue tracking (even when loop-pause is ON)
+      // 3. Playhead segment & accompanying HTML cue tracking (even when loop-pause is ON)
       const activeIndex = segments.findIndex((s) => s.contains(currentTime));
       const activeSeg = activeIndex !== -1 ? segments[activeIndex] : null;
       if (activeSeg && activeSeg.id !== this._lastCueSegmentId) {
         this._lastCueSegmentId = activeSeg.id;
+        if (this.isLoopPaused && this.app.segments.currentIndex !== activeIndex) {
+          this.app.segments.currentIndex = activeIndex;
+          if (this.app?.timeline) this.app.timeline.update();
+        }
         if (this.app && typeof this.app._emitCueForSegment === 'function') {
           this.app._emitCueForSegment(activeSeg, { source: 'playhead' });
+        }
+        if (this.app && typeof this.app._notifyStateChange === 'function') {
+          this.app._notifyStateChange('playheadSegment', { segment: activeSeg, index: activeIndex, mode: this.isLoopPaused ? 'video' : 'loop' });
         }
       } else if (!activeSeg && this._lastCueSegmentId && this.isLoopPaused) {
         this._lastCueSegmentId = null;
         if (this.app && typeof this.app._emitCueForSegment === 'function') {
           this.app._emitCueForSegment(null, { source: 'playhead' });
+        }
+        if (this.app && typeof this.app._notifyStateChange === 'function') {
+          this.app._notifyStateChange('playheadSegment', { segment: null, index: -1, mode: 'video' });
         }
       }
 
@@ -400,7 +413,12 @@ class VideoController {
         }
         if (this.app?.timeline) this.app.timeline.update();
         if (this.app && typeof this.app._notifyStateChange === 'function') {
-          this.app._notifyStateChange('activeChange', { segment: activeSeg, index: activeIndex });
+          this.app._notifyStateChange('activeChange', {
+            segment: activeSeg,
+            index: activeIndex,
+            repeatIndex: 0,
+            totalRepeats: activeSeg?.repeatCount || 1
+          });
         }
         if (typeof callback === 'function') callback();
         return;
@@ -418,6 +436,14 @@ class VideoController {
           this.seekTo(currentSegment.times[0]);
           if (this.currentVideo.paused && isEnded) {
             try { this.currentVideo.play(); } catch (_) {}
+          }
+          if (this.app && typeof this.app._notifyStateChange === 'function') {
+            this.app._notifyStateChange('loopRepeat', {
+              segment: currentSegment,
+              index: currentIndex,
+              repeatIndex: this.currentPlayCount,
+              totalRepeats: currentSegment.repeatCount
+            });
           }
         } else {
           this.currentPlayCount = 0;
@@ -437,7 +463,12 @@ class VideoController {
           }
           if (this.app?.timeline) this.app.timeline.update();
           if (this.app && typeof this.app._notifyStateChange === 'function') {
-            this.app._notifyStateChange('activeChange', { segment: nextSeg, index: nextIndex });
+            this.app._notifyStateChange('activeChange', {
+              segment: nextSeg,
+              index: nextIndex,
+              repeatIndex: 0,
+              totalRepeats: nextSeg?.repeatCount || 1
+            });
           }
         }
       } else if (currentTime < currentSegment.times[0] - 0.05 && activeIndex === -1) {
@@ -456,13 +487,17 @@ class VideoController {
         }
         if (this.app?.timeline) this.app.timeline.update();
         if (this.app && typeof this.app._notifyStateChange === 'function') {
-          this.app._notifyStateChange('activeChange', { segment: targetSeg, index: targetIndex });
+          this.app._notifyStateChange('activeChange', {
+            segment: targetSeg,
+            index: targetIndex,
+            repeatIndex: 0,
+            totalRepeats: targetSeg?.repeatCount || 1
+          });
         }
       }
 
       if (typeof callback === 'function') callback();
     }
-
   toggleLoopPause() {
       this.isLoopPaused = !this.isLoopPaused;
       if (this.isLoopPaused) {

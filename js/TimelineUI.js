@@ -297,274 +297,292 @@ class TimelineUI {
     this._popoverShowHtml = false;
   }
 
-  _showSegmentPopover(seg, { pin = false } = {}) {
-        if (!seg || !this.element) return;
-        this._cancelPopoverHide();
+  _showSegmentPopover(seg, { pin = false, highlight = false } = {}) {
+      if (!seg || !this.element) return;
+      this._cancelPopoverHide();
 
-        if (this._popoverEl && this._popoverSegId === seg.id) {
-          if (pin) this._popoverPinned = true;
-          this._refreshPopoverLiveFields(seg);
-          this._positionPopoverForSegment(seg);
-          return;
-        }
-
-        this._hidePopover(true);
-        this._popoverSegId = seg.id;
-        this._popoverPinned = Boolean(pin);
-        this._popoverShowHtml = false;
-
-        const pop = makeElement('div', {
-          className: 'recursi-ui lp-seg-popover',
-          'data-aardvark-ignore': 'true',
-          style: {
-            position: 'fixed',
-            zIndex: '2147483647',
-            width: '282px',
-            background: 'rgba(11, 16, 28, 0.97)',
-            border: `1.5px solid ${seg.color || '#00f2fe'}`,
-            borderRadius: '10px',
-            padding: '9px 10px',
-            boxShadow: '0 14px 36px rgba(0,0,0,0.78), 0 0 18px rgba(0,242,254,0.16)',
-            backdropFilter: 'blur(12px)',
-            color: '#f0f6fc',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-            fontSize: '12px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '7px'
-          }
-        });
-
-        const caret = makeElement('div', {
-          className: 'lp-seg-popover-caret',
-          style: {
-            position: 'absolute',
-            top: '-6px',
-            left: '50%',
-            transform: 'translateX(-50%) rotate(45deg)',
-            width: '10px',
-            height: '10px',
-            background: 'rgba(11, 16, 28, 0.97)',
-            borderLeft: `1.5px solid ${seg.color || '#00f2fe'}`,
-            borderTop: `1.5px solid ${seg.color || '#00f2fe'}`
-          }
-        });
-        pop.appendChild(caret);
-
-        pop.addEventListener('pointerenter', () => this._cancelPopoverHide());
-        pop.addEventListener('pointerleave', () => this._schedulePopoverHide(380));
-        pop.addEventListener('mousedown', (e) => {
-          this._popoverPinned = true;
-          e.stopPropagation();
-        });
-
-        const nameInput = makeElement('input', {
-          type: 'text',
-          value: seg.name || 'Loop',
-          placeholder: 'Segment name…',
-          style: {
-            flex: '1',
-            minWidth: '0',
-            background: '#070b12',
-            border: '1px solid #30363d',
-            borderRadius: '6px',
-            color: '#f8fafc',
-            padding: '4px 7px',
-            fontSize: '12.5px',
-            fontWeight: '700',
-            outline: 'none'
-          },
-          onfocus: () => { this._popoverPinned = true; },
-          onchange: (e) => {
-            this.app?.segments?.updateSegment(seg.id, { name: e.target.value });
-          },
-          onkeydown: (e) => {
-            if (e.key === 'Enter') {
-              this.app?.segments?.updateSegment(seg.id, { name: e.target.value });
-              e.target.blur();
-            } else if (e.key === 'Escape') {
-              this._hidePopover(true);
-            }
-          }
-        });
-
-        const closeBtn = makeElement('button', {
-          type: 'button',
-          title: 'Close',
-          style: {
-            background: 'transparent',
-            border: 'none',
-            color: '#94a3b8',
-            cursor: 'pointer',
-            fontSize: '13px',
-            padding: '0 4px'
-          },
-          onclick: () => this._hidePopover(true)
-        }, '✕');
-
-        const topRow = makeElement('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
-          makeElement('span', { style: { width: '10px', height: '10px', borderRadius: '999px', background: seg.color || '#00f2fe', flexShrink: '0' } }),
-          nameInput,
-          closeBtn
-        ]);
-
-        const timeLabel = makeElement('span', {
-          className: 'lp-seg-popover-time',
-          style: { fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: '#94a3b8', flex: '1' }
-        }, `${this._fmt(seg.start)}–${this._fmt(seg.end)} (${seg.duration.toFixed(2)}s)`);
-
-        const repVal = makeElement('span', {
-          className: 'lp-seg-popover-rep',
-          style: { fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', fontWeight: '800', color: '#00f2fe', minWidth: '24px', textAlign: 'center' }
-        }, `${seg.repeatCount}×`);
-
-        const miniBtnStyle = {
-          background: '#161b22',
-          border: '1px solid #30363d',
-          borderRadius: '5px',
-          color: '#e2e8f0',
-          padding: '2px 7px',
-          fontSize: '11px',
-          fontWeight: '700',
-          cursor: 'pointer'
-        };
-
-        const repMinus = makeElement('button', {
-          type: 'button', style: miniBtnStyle, title: 'Fewer repeats',
-          onclick: () => {
-            const cur = this.app?.segments?.getById(seg.id) || seg;
-            const next = Math.max(1, cur.repeatCount - 1);
-            this.app?.segments?.updateSegment(cur.id, { repeatCount: next });
-            repVal.textContent = `${next}×`;
-          }
-        }, '−');
-
-        const repPlus = makeElement('button', {
-          type: 'button', style: miniBtnStyle, title: 'More repeats',
-          onclick: () => {
-            const cur = this.app?.segments?.getById(seg.id) || seg;
-            const next = Math.min(99, cur.repeatCount + 1);
-            this.app?.segments?.updateSegment(cur.id, { repeatCount: next });
-            repVal.textContent = `${next}×`;
-          }
-        }, '+');
-
-        const metaRow = makeElement('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
-          timeLabel, repMinus, repVal, repPlus
-        ]);
-
-        const playBtn = makeElement('button', {
-          type: 'button',
-          style: { ...miniBtnStyle, background: 'rgba(0,242,254,0.16)', borderColor: 'rgba(0,242,254,0.6)', color: '#7dd3fc' },
-          onclick: () => {
-            if (this.app?.script?.isRunning) this.app.script.stop();
-            this.app?.segments?.selectSegment(seg.id, { seek: true, play: true });
-          }
-        }, '▶ Play');
-
-        const dragChip = makeElement('div', {
-          draggable: 'true',
-          title: 'Drag this segment directly into your Script lane',
-          style: {
-            ...miniBtnStyle,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            background: '#0d2818',
-            borderColor: '#3fb950',
-            color: '#7ee787',
-            cursor: 'grab',
-            userSelect: 'none'
-          }
-        }, '⋮⋮ Drag');
-        dragChip.addEventListener('dragstart', (ev) => {
-          ev.dataTransfer.setData('application/x-luno-looper-segment', seg.id);
-          ev.dataTransfer.setData('text/plain', seg.name || seg.id);
-          ev.dataTransfer.effectAllowed = 'copy';
-          dragChip.style.opacity = '0.6';
-        });
-        dragChip.addEventListener('dragend', () => { dragChip.style.opacity = '1'; });
-
-        const addScriptBtn = this.app?.script
-          ? makeElement('button', {
-              type: 'button',
-              style: { ...miniBtnStyle, background: '#17253a', borderColor: '#38bdf8', color: '#bae6fd' },
-              title: 'Append this segment to Script',
-              onclick: () => {
-                const cur = this.app?.segments?.getById(seg.id) || seg;
-                this.app.script.addStep({ type: 'segment', loopId: cur.id, loopName: cur.name, repeats: cur.repeatCount });
-                this.app?.showInfo?.(`Added "${cur.name}" to Script`, 1200);
-              }
-            }, '+Script')
-          : null;
-
-        const htmlWrap = makeElement('div', { style: { display: 'none', flexDirection: 'column', gap: '4px' } });
-        const htmlArea = makeElement('textarea', {
-          placeholder: '<h3>Cue HTML</h3><p>Shown below video when playing…</p>',
-          style: {
-            width: '100%',
-            minHeight: '62px',
-            background: '#070b12',
-            border: '1px solid #30363d',
-            borderRadius: '6px',
-            color: '#e2e8f0',
-            padding: '5px 7px',
-            fontFamily: 'ui-monospace, monospace',
-            fontSize: '11px',
-            resize: 'vertical',
-            outline: 'none'
-          },
-          oninput: (e) => {
-            seg.html = e.target.value;
-            this.app?._emitCueForSegment?.(seg, { source: 'popover-edit' });
-          },
-          onchange: (e) => {
-            this.app?.segments?.updateSegment(seg.id, { html: e.target.value });
-          }
-        });
-        htmlArea.value = seg.html || '';
-        htmlWrap.appendChild(htmlArea);
-
-        const htmlBtn = makeElement('button', {
-          type: 'button',
-          style: { ...miniBtnStyle, color: seg.html ? '#7ee787' : '#cbd5e1' },
-          title: 'Edit accompanying HTML for this segment',
-          onclick: () => {
-            this._popoverPinned = true;
-            this._popoverShowHtml = !this._popoverShowHtml;
-            htmlWrap.style.display = this._popoverShowHtml ? 'flex' : 'none';
-            if (this._popoverShowHtml) htmlArea.focus();
-            this._positionPopoverForSegment(seg);
-          }
-        }, '📄');
-
-        const delBtn = makeElement('button', {
-          type: 'button',
-          style: { ...miniBtnStyle, color: '#fca5a5', borderColor: 'rgba(239,68,68,0.45)' },
-          title: 'Delete segment',
-          onclick: () => {
-            this._hidePopover(true);
-            this.app?.segments?.removeSegment(seg.id);
-          }
-        }, '🗑️');
-
-        const actRow = makeElement('div', { style: { display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' } }, [
-          playBtn,
-          this.app?.options?.embedded ? dragChip : null,
-          addScriptBtn,
-          htmlBtn,
-          delBtn
-        ].filter(Boolean));
-
-        const hint = makeElement('div', {
-          style: { fontSize: '10px', color: '#64748b', lineHeight: '1.2' }
-        }, 'Tip: Hover edge + wheel (Shift=1f, Ctrl=1s)');
-
-        pop.append(topRow, metaRow, actRow, htmlWrap, hint);
-        document.body.appendChild(pop);
-        this._popoverEl = pop;
+      if (this._popoverEl && this._popoverSegId === seg.id) {
+        if (pin) this._popoverPinned = true;
+        this._refreshPopoverLiveFields(seg);
         this._positionPopoverForSegment(seg);
+        if (highlight) this._pulsePopover();
+        return;
       }
+
+      this._hidePopover(true);
+      this._popoverSegId = seg.id;
+      this._popoverPinned = Boolean(pin);
+      this._popoverShowHtml = false;
+
+      const segCol = seg.color || '#00f2fe';
+      const pop = makeElement('div', {
+        className: 'recursi-ui lp-seg-popover',
+        'data-aardvark-ignore': 'true',
+        style: {
+          position: 'fixed',
+          zIndex: '2147483647',
+          width: '292px',
+          '--pop-col': segCol,
+          background: 'rgba(11, 16, 28, 0.97)',
+          border: `1.5px solid ${segCol}`,
+          borderRadius: '10px',
+          padding: '9px 10px',
+          boxShadow: '0 14px 36px rgba(0,0,0,0.78), 0 0 18px rgba(0,242,254,0.16)',
+          backdropFilter: 'blur(12px)',
+          color: '#f0f6fc',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+          fontSize: '12px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '7px'
+        }
+      });
+
+      const caret = makeElement('div', {
+        className: 'lp-seg-popover-caret',
+        style: {
+          position: 'absolute',
+          top: '-6px',
+          left: '50%',
+          transform: 'translateX(-50%) rotate(45deg)',
+          width: '10px',
+          height: '10px',
+          background: 'rgba(11, 16, 28, 0.97)',
+          borderLeft: `1.5px solid ${segCol}`,
+          borderTop: `1.5px solid ${segCol}`
+        }
+      });
+      pop.appendChild(caret);
+
+      pop.addEventListener('pointerenter', () => this._cancelPopoverHide());
+      pop.addEventListener('pointerleave', () => this._schedulePopoverHide(380));
+      pop.addEventListener('mousedown', (e) => {
+        this._popoverPinned = true;
+        e.stopPropagation();
+      });
+
+      const nameInput = makeElement('input', {
+        type: 'text',
+        className: 'lp-seg-popover-name',
+        value: seg.name || 'Loop',
+        placeholder: 'Segment name…',
+        style: {
+          flex: '1',
+          minWidth: '0',
+          background: '#070b12',
+          border: '1px solid #30363d',
+          borderRadius: '6px',
+          color: '#f8fafc',
+          padding: '4px 7px',
+          fontSize: '12.5px',
+          fontWeight: '700',
+          outline: 'none'
+        },
+        onfocus: () => { this._popoverPinned = true; },
+        onchange: (e) => {
+          this.app?.segments?.updateSegment(seg.id, { name: e.target.value });
+        },
+        onkeydown: (e) => {
+          if (e.key === 'Enter') {
+            this.app?.segments?.updateSegment(seg.id, { name: e.target.value });
+            e.target.blur();
+          } else if (e.key === 'Escape') {
+            this._hidePopover(true);
+          }
+        }
+      });
+
+      const closeBtn = makeElement('button', {
+        type: 'button',
+        title: 'Close',
+        style: {
+          background: 'transparent',
+          border: 'none',
+          color: '#94a3b8',
+          cursor: 'pointer',
+          fontSize: '13px',
+          padding: '0 4px'
+        },
+        onclick: () => this._hidePopover(true)
+      }, '✕');
+
+      const topRow = makeElement('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, [
+        makeElement('span', { style: { width: '10px', height: '10px', borderRadius: '999px', background: segCol, flexShrink: '0' } }),
+        nameInput,
+        closeBtn
+      ]);
+
+      // Sync status pill (shows Script position / Playhead live status & jumps to Script card on click)
+      const syncRow = makeElement('div', {
+        className: 'lp-seg-popover-sync',
+        title: 'Click to highlight this segment in the Script queue',
+        onclick: () => {
+          const cur = this.app?.segments?.getById(seg.id) || seg;
+          if (typeof this.app?.options?.onPopoverSyncClick === 'function') {
+            this.app.options.onPopoverSyncClick(cur);
+          }
+        }
+      }, '');
+
+      const timeLabel = makeElement('span', {
+        className: 'lp-seg-popover-time',
+        style: { fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: '#94a3b8', flex: '1' }
+      }, `${this._fmt(seg.start)}–${this._fmt(seg.end)} (${seg.duration.toFixed(2)}s)`);
+
+      const repVal = makeElement('span', {
+        className: 'lp-seg-popover-rep',
+        style: { fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', fontWeight: '800', color: '#00f2fe', minWidth: '24px', textAlign: 'center' }
+      }, `${seg.repeatCount}×`);
+
+      const miniBtnStyle = {
+        background: '#161b22',
+        border: '1px solid #30363d',
+        borderRadius: '5px',
+        color: '#e2e8f0',
+        padding: '2px 7px',
+        fontSize: '11px',
+        fontWeight: '700',
+        cursor: 'pointer'
+      };
+
+      const repMinus = makeElement('button', {
+        type: 'button', style: miniBtnStyle, title: 'Fewer repeats',
+        onclick: () => {
+          const cur = this.app?.segments?.getById(seg.id) || seg;
+          const next = Math.max(1, cur.repeatCount - 1);
+          this.app?.segments?.updateSegment(cur.id, { repeatCount: next });
+          repVal.textContent = `${next}×`;
+        }
+      }, '−');
+
+      const repPlus = makeElement('button', {
+        type: 'button', style: miniBtnStyle, title: 'More repeats',
+        onclick: () => {
+          const cur = this.app?.segments?.getById(seg.id) || seg;
+          const next = Math.min(99, cur.repeatCount + 1);
+          this.app?.segments?.updateSegment(cur.id, { repeatCount: next });
+          repVal.textContent = `${next}×`;
+        }
+      }, '+');
+
+      const metaRow = makeElement('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
+        timeLabel, repMinus, repVal, repPlus
+      ]);
+
+      const playBtn = makeElement('button', {
+        type: 'button',
+        style: { ...miniBtnStyle, background: 'rgba(0,242,254,0.16)', borderColor: 'rgba(0,242,254,0.6)', color: '#7dd3fc' },
+        onclick: () => {
+          if (this.app?.script?.isRunning) this.app.script.stop();
+          this.app?.segments?.selectSegment(seg.id, { seek: true, play: true });
+        }
+      }, '▶ Play');
+
+      const dragChip = makeElement('div', {
+        draggable: 'true',
+        title: 'Drag this segment directly into your Script lane',
+        style: {
+          ...miniBtnStyle,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          background: '#0d2818',
+          borderColor: '#3fb950',
+          color: '#7ee787',
+          cursor: 'grab',
+          userSelect: 'none'
+        }
+      }, '⋮⋮ Drag');
+      dragChip.addEventListener('dragstart', (ev) => {
+        ev.dataTransfer.setData('application/x-luno-looper-segment', seg.id);
+        ev.dataTransfer.setData('text/plain', seg.name || seg.id);
+        ev.dataTransfer.effectAllowed = 'copy';
+        dragChip.style.opacity = '0.6';
+      });
+      dragChip.addEventListener('dragend', () => { dragChip.style.opacity = '1'; });
+
+      const addScriptBtn = this.app?.script
+        ? makeElement('button', {
+            type: 'button',
+            style: { ...miniBtnStyle, background: '#17253a', borderColor: '#38bdf8', color: '#bae6fd' },
+            title: 'Append this segment to Script',
+            onclick: () => {
+              const cur = this.app?.segments?.getById(seg.id) || seg;
+              this.app.script.addStep({ type: 'segment', loopId: cur.id, loopName: cur.name, repeats: cur.repeatCount });
+              this.app?.showInfo?.(`Added "${cur.name}" to Script`, 1200);
+            }
+          }, '+Script')
+        : null;
+
+      const htmlWrap = makeElement('div', { style: { display: 'none', flexDirection: 'column', gap: '4px' } });
+      const htmlArea = makeElement('textarea', {
+        placeholder: '<h3>Cue HTML</h3><p>Shown below video when playing…</p>',
+        style: {
+          width: '100%',
+          minHeight: '62px',
+          background: '#070b12',
+          border: '1px solid #30363d',
+          borderRadius: '6px',
+          color: '#e2e8f0',
+          padding: '5px 7px',
+          fontFamily: 'ui-monospace, monospace',
+          fontSize: '11px',
+          resize: 'vertical',
+          outline: 'none'
+        },
+        oninput: (e) => {
+          seg.html = e.target.value;
+          this.app?._emitCueForSegment?.(seg, { source: 'popover-edit' });
+        },
+        onchange: (e) => {
+          this.app?.segments?.updateSegment(seg.id, { html: e.target.value });
+        }
+      });
+      htmlArea.value = seg.html || '';
+      htmlWrap.appendChild(htmlArea);
+
+      const htmlBtn = makeElement('button', {
+        type: 'button',
+        style: { ...miniBtnStyle, color: seg.html ? '#7ee787' : '#cbd5e1' },
+        title: 'Edit accompanying HTML for this segment',
+        onclick: () => {
+          this._popoverPinned = true;
+          this._popoverShowHtml = !this._popoverShowHtml;
+          htmlWrap.style.display = this._popoverShowHtml ? 'flex' : 'none';
+          if (this._popoverShowHtml) htmlArea.focus();
+          this._positionPopoverForSegment(seg);
+        }
+      }, '📄');
+
+      const delBtn = makeElement('button', {
+        type: 'button',
+        style: { ...miniBtnStyle, color: '#fca5a5', borderColor: 'rgba(239,68,68,0.45)' },
+        title: 'Delete segment',
+        onclick: () => {
+          this._hidePopover(true);
+          this.app?.segments?.removeSegment(seg.id);
+        }
+      }, '🗑️');
+
+      const actRow = makeElement('div', { style: { display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' } }, [
+        playBtn,
+        this.app?.options?.embedded ? dragChip : null,
+        addScriptBtn,
+        htmlBtn,
+        delBtn
+      ].filter(Boolean));
+
+      const hint = makeElement('div', {
+        style: { fontSize: '10px', color: '#64748b', lineHeight: '1.2' }
+      }, 'Tip: Hover edge + wheel (Shift=1f, Ctrl=1s)');
+
+      pop.append(topRow, syncRow, metaRow, actRow, htmlWrap, hint);
+      document.body.appendChild(pop);
+      this._popoverEl = pop;
+      this._refreshPopoverLiveFields(seg);
+      this._positionPopoverForSegment(seg);
+      if (highlight) this._pulsePopover();
+    }
   _positionPopoverForSegment(seg) {
     if (!this._popoverEl || !this.element || !this.app?.video?.currentVideo || !seg) return;
     const video = this.app.video.currentVideo;
@@ -654,22 +672,24 @@ class TimelineUI {
       });
       svg.appendChild(progressBar);
 
-      const scriptActiveSeg = this.app?.script?.isRunning
-        ? this.app.script.getActiveStepInfo()?.segment
+      const scriptActiveInfo = this.app?.script?.isRunning
+        ? this.app.script.getActiveStepInfo?.()
         : null;
+      const scriptActiveSeg = scriptActiveInfo?.segment || null;
 
       segments.forEach((seg, i) => {
         const startPos = this._xForTime(seg.times[0], dur);
         const endPos = this._xForTime(seg.times[1], dur);
         const segWidth = Math.max(8, endPos - startPos);
+        const isScriptActive = Boolean(scriptActiveSeg && scriptActiveSeg.id === seg.id);
         const isCurrent = scriptActiveSeg
-          ? scriptActiveSeg.id === seg.id
+          ? isScriptActive
           : i === this.app.segments.currentIndex;
 
         const baseColor = seg.color || '#00f2fe';
         const fillCol = this.app.video.isLoopPaused && !this.app?.script?.isRunning
-          ? this._hexToRgba(baseColor, 0.26)
-          : this._hexToRgba(baseColor, isCurrent ? 0.52 : 0.34);
+          ? this._hexToRgba(baseColor, isCurrent ? 0.42 : 0.24)
+          : this._hexToRgba(baseColor, isCurrent ? 0.58 : 0.32);
 
         const rect = makeElement('svg:rect', {
           x: startPos,
@@ -678,13 +698,26 @@ class TimelineUI {
           height: barHeight - 6,
           rx: 6,
           fill: fillCol,
-          stroke: isCurrent ? baseColor : this._hexToRgba(baseColor, 0.72),
-          'stroke-width': isCurrent ? 2 : 1.2,
+          stroke: isScriptActive ? '#3fb950' : (isCurrent ? '#ffffff' : this._hexToRgba(baseColor, 0.72)),
+          'stroke-width': isCurrent ? 2.4 : 1.2,
           style: {
             pointerEvents: 'none',
           },
         });
         svg.appendChild(rect);
+
+        if (isCurrent) {
+          const topAccent = makeElement('svg:rect', {
+            x: startPos + 2,
+            y: 2,
+            width: Math.max(4, segWidth - 4),
+            height: 3.5,
+            rx: 2,
+            fill: isScriptActive ? '#7ee787' : baseColor,
+            style: { pointerEvents: 'none' }
+          });
+          svg.appendChild(topAccent);
+        }
 
         const handleW = Math.min(7, Math.max(4, Math.floor(segWidth * 0.3)));
         const makeHandle = (edge, hx) => {
@@ -695,7 +728,7 @@ class TimelineUI {
             height: barHeight - 6,
             rx: 3,
             fill: baseColor,
-            opacity: isCurrent ? '0.92' : '0.55',
+            opacity: isCurrent ? '0.95' : '0.55',
             style: {
               pointerEvents: 'auto',
               cursor: 'ew-resize'
@@ -713,7 +746,12 @@ class TimelineUI {
         svg.appendChild(makeHandle('end', startPos + segWidth - handleW + 2));
 
         const shortName = seg.name || `L${i + 1}`;
-        const labelTxt = seg.repeatCount > 1 ? `${shortName} ×${seg.repeatCount}` : shortName;
+        const stepIndices = this._getScriptStepIndicesForSegment(seg);
+        const stepPrefix = isScriptActive
+          ? `#${scriptActiveInfo.stepIndex + 1} `
+          : (stepIndices.length === 1 ? `#${stepIndices[0] + 1} ` : '');
+        const labelTxt = `${stepPrefix}${shortName}${seg.repeatCount > 1 ? ` ×${seg.repeatCount}` : ''}`;
+
         if (segWidth >= 22) {
           const embedded = Boolean(this.app?.options?.embedded);
           const lbl = makeElement('div', {
@@ -722,16 +760,16 @@ class TimelineUI {
             style: {
               position: 'absolute',
               left: `${startPos + 6}px`,
-              top: '5px',
+              top: '6px',
               maxWidth: `${Math.max(16, segWidth - 12)}px`,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              color: '#f8fafc',
+              color: isCurrent ? '#ffffff' : '#f1f5f9',
               fontSize: '10.5px',
-              fontWeight: '700',
+              fontWeight: isCurrent ? '800' : '700',
               fontFamily: 'system-ui, -apple-system, sans-serif',
-              textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+              textShadow: '0 1px 3px rgba(0,0,0,0.95)',
               pointerEvents: embedded ? 'auto' : 'none',
               cursor: embedded ? 'pointer' : 'default',
               lineHeight: '1.2',
@@ -751,7 +789,7 @@ class TimelineUI {
               }
               this.app.segments.selectSegment(seg.id, { seek: true, play: false });
               this.updateIndicatorPosition();
-              this._showSegmentPopover(seg, { pin: true });
+              this._showSegmentPopover(seg, { pin: true, highlight: true });
             });
             lbl.addEventListener('dragstart', (ev) => {
               ev.dataTransfer.setData('application/x-luno-looper-segment', seg.id);
@@ -974,7 +1012,7 @@ class TimelineUI {
               }
               this.app.segments.selectSegment(seg.id, { seek: true, play: false });
               this.updateIndicatorPosition();
-              this._showSegmentPopover(seg, { pin: true });
+              this._showSegmentPopover(seg, { pin: true, highlight: true });
             }
           }
         }
@@ -987,6 +1025,8 @@ class TimelineUI {
         if (!this._popoverEl) return;
         if (this._popoverEl.contains(event.target)) return;
         if (this.element && this.element.contains(event.target)) return;
+        // Keep the popover alive when interacting with synced cards or timeline transport
+        if (event.target?.closest?.('.lp-sidebar, .lp-timeline-card')) return;
         this._hidePopover(true);
       };
       this._onDocKeyForPopover = (event) => {
@@ -1075,12 +1115,42 @@ class TimelineUI {
 
   _refreshPopoverLiveFields(seg) {
       if (!this._popoverEl || !seg) return;
+      const nameIn = this._popoverEl.querySelector('.lp-seg-popover-name');
+      if (nameIn && document.activeElement !== nameIn && nameIn.value !== (seg.name || 'Loop')) {
+        nameIn.value = seg.name || 'Loop';
+      }
       const tEl = this._popoverEl.querySelector('.lp-seg-popover-time');
       if (tEl) tEl.textContent = `${this._fmt(seg.start)}–${this._fmt(seg.end)} (${seg.duration.toFixed(2)}s)`;
       const rEl = this._popoverEl.querySelector('.lp-seg-popover-rep');
       if (rEl) rEl.textContent = `${seg.repeatCount}×`;
-    }
 
+      const syncEl = this._popoverEl.querySelector('.lp-seg-popover-sync');
+      if (syncEl) {
+        const script = this.app?.script;
+        const vid = this.app?.video?.currentVideo;
+        const activeInfo = script?.isRunning ? script.getActiveStepInfo?.() : null;
+        const isScriptActive = Boolean(activeInfo?.segment && activeInfo.segment.id === seg.id);
+        const stepIndices = this._getScriptStepIndicesForSegment(seg);
+        const inPlayhead = Boolean(vid && seg.contains(vid.currentTime || 0));
+
+        syncEl.className = 'lp-seg-popover-sync';
+        if (isScriptActive) {
+          syncEl.classList.add('live-script');
+          const stateIcon = script.isPaused ? '⏸' : '▶';
+          syncEl.textContent = `${stateIcon} Script Step #${activeInfo.stepIndex + 1}/${activeInfo.totalSteps} · Rep ${activeInfo.repeatIndex + 1}/${activeInfo.totalRepeats}`;
+        } else if (inPlayhead) {
+          syncEl.classList.add('live-video');
+          const stepTag = stepIndices.length ? ` · Script ${stepIndices.map(i => '#' + (i + 1)).join(', ')}` : '';
+          const playState = vid && !vid.paused ? '● Playing on Video Timeline' : '● Playhead Here';
+          syncEl.textContent = `${playState}${stepTag}`;
+        } else if (stepIndices.length) {
+          syncEl.classList.add('in-script');
+          syncEl.textContent = `📜 In Script: ${stepIndices.map(i => 'Step #' + (i + 1)).join(', ')}`;
+        } else {
+          syncEl.textContent = 'Timeline segment (not in Script yet)';
+        }
+      }
+    }
   _findSegmentAtClientX(clientX) {
       if (!this.element || !this.app?.video?.currentVideo) return null;
       const video = this.app.video.currentVideo;
@@ -1113,6 +1183,51 @@ class TimelineUI {
         }
       }
       return best;
+    }
+
+  _isEditingInsidePopover() {
+      if (!this._popoverEl || typeof document === 'undefined') return false;
+      const ae = document.activeElement;
+      if (!ae || !this._popoverEl.contains(ae)) return false;
+      const tag = (ae.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    }
+
+  _getScriptStepIndicesForSegment(seg) {
+      const steps = this.app?.script?.steps || [];
+      if (!seg || !steps.length) return [];
+      const out = [];
+      steps.forEach((step, idx) => {
+        if (step.type !== 'segment') return;
+        const resolved = this.app.script.resolveStepSegment(step);
+        if (resolved && resolved.id === seg.id) out.push(idx);
+      });
+      return out;
+    }
+
+  _pulsePopover() {
+      if (!this._popoverEl) return;
+      this._popoverEl.classList.remove('highlight-pulse');
+      void this._popoverEl.offsetWidth;
+      this._popoverEl.classList.add('highlight-pulse');
+    }
+
+  syncPopoverToSegment(seg, { openIfHidden = false, pin = false, highlight = false } = {}) {
+      if (!seg || !this.element) return false;
+      if (this._isEditingInsidePopover()) return false;
+      if (!this._popoverEl && !openIfHidden) return false;
+
+      const alreadySame = Boolean(this._popoverEl && this._popoverSegId === seg.id);
+      if (alreadySame) {
+        if (pin) this._popoverPinned = true;
+        this._refreshPopoverLiveFields(seg);
+        this._positionPopoverForSegment(seg);
+        if (highlight) this._pulsePopover();
+        return true;
+      }
+
+      this._showSegmentPopover(seg, { pin: pin || this._popoverPinned, highlight });
+      return true;
     }
 }
 
