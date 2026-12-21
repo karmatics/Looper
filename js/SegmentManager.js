@@ -136,50 +136,47 @@ class SegmentManager {
   }
 
   updateSegment(id, patch = {}) {
-    const seg = this.getById(id);
-    if (!seg) return null;
-    const videoDur = this.app?.video?.currentVideo?.duration;
-    const maxDur = Number.isFinite(videoDur) && videoDur > 0 ? videoDur : Infinity;
+      const seg = this.getById(id);
+      if (!seg) return null;
+      const videoDur = this.app?.video?.currentVideo?.duration;
+      const maxDur = Number.isFinite(videoDur) && videoDur > 0 ? videoDur : Infinity;
 
-    if (typeof patch.name === 'string') seg.name = patch.name.trim() || seg.name;
-    if (patch.start !== undefined) {
-      seg.times[0] = Math.max(0, Math.min(maxDur - 0.1, Number(patch.start) || 0));
-      if (seg.times[1] <= seg.times[0] + 0.1) {
-        seg.times[1] = Math.min(maxDur, seg.times[0] + 0.15);
+      if (typeof patch.name === 'string') seg.name = patch.name.trim() || seg.name;
+      if (patch.start !== undefined) {
+        seg.times[0] = Math.max(0, Math.min(maxDur - 0.1, Number(patch.start) || 0));
+        if (seg.times[1] <= seg.times[0] + 0.1) {
+          seg.times[1] = Math.min(maxDur, seg.times[0] + 0.15);
+        }
       }
-    }
-    if (patch.end !== undefined) {
-      seg.times[1] = Math.min(maxDur, Math.max(seg.times[0] + 0.1, Number(patch.end) || seg.times[0] + 0.2));
-    }
-    if (patch.repeatCount !== undefined) {
-      seg.repeatCount = Math.max(1, Math.min(99, parseInt(patch.repeatCount, 10) || 1));
-    }
-    if (patch.playbackRate !== undefined) {
-      seg.playbackRate = Math.max(0.25, Math.min(2.5, Number(patch.playbackRate) || 1));
-    }
-    if (typeof patch.color === 'string' && patch.color) seg.color = patch.color;
-    if (typeof patch.html === 'string') seg.html = patch.html;
-    if (typeof patch.notes === 'string') seg.notes = patch.notes;
+      if (patch.end !== undefined) {
+        seg.times[1] = Math.min(maxDur, Math.max(seg.times[0] + 0.1, Number(patch.end) || seg.times[0] + 0.2));
+      }
+      if (patch.repeatCount !== undefined) {
+        seg.repeatCount = Math.max(1, Math.min(99, parseInt(patch.repeatCount, 10) || 1));
+      }
+      if (patch.playbackRate !== undefined) {
+        seg.playbackRate = Math.max(0.25, Math.min(2.5, Number(patch.playbackRate) || 1));
+      }
+      if (typeof patch.color === 'string' && patch.color) seg.color = patch.color;
+      if (typeof patch.html === 'string') seg.html = patch.html;
+      if (typeof patch.notes === 'string') seg.notes = patch.notes;
 
-    const trackedStart = seg.times[0];
-    const trackedEnd = seg.times[1];
-    if (this.mergeOverlapping) {
+      const trackedStart = seg.times[0];
+      const trackedEnd = seg.times[1];
       this.cleanupSegments();
+
+      const activeIdx = this.segments.findIndex(s => s.id === seg.id);
+      if (activeIdx !== -1) {
+        this.currentIndex = activeIdx;
+      } else {
+        this.currentIndex = this._findSegmentIndexForTime((trackedStart + trackedEnd) * 0.5, trackedStart, trackedEnd);
+      }
+
+      const active = this.segments[this.currentIndex] || seg;
+      if (this.app?.timeline) this.app.timeline.update();
+      this._emit('update', { segment: active });
+      return active;
     }
-
-    const activeIdx = this.segments.findIndex(s => s.id === seg.id);
-    if (activeIdx !== -1) {
-      this.currentIndex = activeIdx;
-    } else {
-      this.currentIndex = this._findSegmentIndexForTime((trackedStart + trackedEnd) * 0.5, trackedStart, trackedEnd);
-    }
-
-    const active = this.segments[this.currentIndex] || seg;
-    if (this.app?.timeline) this.app.timeline.update();
-    this._emit('update', { segment: active });
-    return active;
-  }
-
   /**
    * Nudge a segment's start or end edge by deltaSec (used by mouse-wheel fine-tuning).
    */
@@ -207,20 +204,22 @@ class SegmentManager {
   }
 
   removeSegment(id) {
-    const idx = this.segments.findIndex(s => s.id === id);
-    if (idx === -1) return false;
-    const [removed] = this.segments.splice(idx, 1);
-    if (this.currentIndex >= this.segments.length) {
-      this.currentIndex = this.segments.length - 1;
+      const idx = this.segments.findIndex(s => s.id === id);
+      if (idx === -1) return false;
+      const [removed] = this.segments.splice(idx, 1);
+      if (this.app?.video?.soloSegmentId === id) {
+        this.app.video.clearSoloSegment({ silent: true });
+      }
+      if (this.currentIndex >= this.segments.length) {
+        this.currentIndex = this.segments.length - 1;
+      }
+      if (this.segments.length === 0 && this.app?.video) {
+        this.app.video.isLoopPaused = true;
+      }
+      if (this.app?.timeline) this.app.timeline.update();
+      this._emit('remove', { segment: removed });
+      return true;
     }
-    if (this.segments.length === 0 && this.app?.video) {
-      this.app.video.isLoopPaused = true;
-    }
-    if (this.app?.timeline) this.app.timeline.update();
-    this._emit('remove', { segment: removed });
-    return true;
-  }
-
   reorderSegment(fromIdx, toIdx) {
     if (fromIdx < 0 || fromIdx >= this.segments.length) return false;
     if (toIdx < 0 || toIdx >= this.segments.length || fromIdx === toIdx) return false;
@@ -234,33 +233,43 @@ class SegmentManager {
   }
 
   selectSegment(idOrIndex, opts = {}) {
-    const idx = typeof idOrIndex === 'number'
-      ? idOrIndex
-      : this.segments.findIndex(s => s.id === idOrIndex);
-    if (idx < 0 || idx >= this.segments.length) return null;
-    const seg = this.segments[idx];
-    this.currentIndex = idx;
+      const idx = typeof idOrIndex === 'number'
+        ? idOrIndex
+        : this.segments.findIndex(s => s.id === idOrIndex);
+      if (idx < 0 || idx >= this.segments.length) return null;
+      const seg = this.segments[idx];
+      this.currentIndex = idx;
 
-    const video = this.app?.video?.currentVideo;
-    if (video && opts.seek !== false) {
-      video.currentTime = opts.seekTime !== undefined ? opts.seekTime : seg.times[0];
-      if (opts.applyRate !== false && seg.playbackRate) {
-        try { video.playbackRate = seg.playbackRate; } catch (_) {}
-      }
-      if (opts.play) {
-        this.app.video.isLoopPaused = false;
+      if (this.app?.video) {
         this.app.video.currentPlayCount = 0;
-        try { video.play(); } catch (_) {}
+        if (this.app.video.soloSegmentId && this.app.video.soloSegmentId !== seg.id && !opts.keepSolo) {
+          this.app.video.clearSoloSegment({ silent: true });
+        }
       }
-    }
-    if (this.app?.timeline) this.app.timeline.update();
-    this._emit('select', { segment: seg, index: idx });
-    if (this.app && typeof this.app._emitCueForSegment === 'function') {
-      this.app._emitCueForSegment(seg, { source: 'manual-select' });
-    }
-    return seg;
-  }
 
+      const video = this.app?.video?.currentVideo;
+      if (video && opts.seek !== false) {
+        const targetTime = opts.seekTime !== undefined ? opts.seekTime : seg.times[0];
+        if (typeof this.app.video.seekTo === 'function') {
+          this.app.video.seekTo(targetTime);
+        } else {
+          video.currentTime = targetTime;
+        }
+        if (opts.applyRate !== false && seg.playbackRate) {
+          try { video.playbackRate = seg.playbackRate; } catch (_) {}
+        }
+        if (opts.play) {
+          this.app.video.isLoopPaused = false;
+          try { video.play(); } catch (_) {}
+        }
+      }
+      if (this.app?.timeline) this.app.timeline.update();
+      this._emit('select', { segment: seg, index: idx });
+      if (this.app && typeof this.app._emitCueForSegment === 'function') {
+        this.app._emitCueForSegment(seg, { source: 'manual-select' });
+      }
+      return seg;
+    }
   setRepeatCount(count) {
     const n = Math.max(1, parseInt(count, 10) || 1);
     if (!this.app?.video?.getVideo) {
@@ -292,52 +301,63 @@ class SegmentManager {
   }
 
   cleanupSegments(callback) {
-      if (!this.mergeOverlapping) {
-        if (callback) callback();
-        return;
-      }
       if (this.segments.length < 2) {
         if (callback) callback();
         return;
       }
 
-      this.segments.sort((a, b) => a.times[0] - b.times[0]);
-      const cleaned = [this.segments[0]];
+      const prevActiveId = this.segments[this.currentIndex]?.id || null;
+      this.segments.sort((a, b) => a.times[0] - b.times[0] || a.times[1] - b.times[1]);
+
       const mergedMap = new Map();
-
-      for (let i = 1; i < this.segments.length; i++) {
-        const last = cleaned[cleaned.length - 1];
-        const curr = this.segments[i];
-        if (curr.times[0] <= last.times[1]) {
-          last.times[1] = Math.max(last.times[1], curr.times[1]);
-          last.repeatCount = Math.max(last.repeatCount, curr.repeatCount);
-          if (!last.html && curr.html) last.html = curr.html;
-          if ((!last.name || /^Loop \d+$/i.test(last.name)) && curr.name && !/^Loop \d+$/i.test(curr.name)) {
-            last.name = curr.name;
+      if (this.mergeOverlapping) {
+        const cleaned = [this.segments[0]];
+        for (let i = 1; i < this.segments.length; i++) {
+          const last = cleaned[cleaned.length - 1];
+          const curr = this.segments[i];
+          if (curr.times[0] <= last.times[1]) {
+            last.times[1] = Math.max(last.times[1], curr.times[1]);
+            last.repeatCount = Math.max(last.repeatCount, curr.repeatCount);
+            if (!last.html && curr.html) last.html = curr.html;
+            if ((!last.name || /^Loop \d+$/i.test(last.name)) && curr.name && !/^Loop \d+$/i.test(curr.name)) {
+              last.name = curr.name;
+            }
+            mergedMap.set(curr.id, last);
+          } else {
+            cleaned.push(curr);
           }
-          mergedMap.set(curr.id, last);
-        } else {
-          cleaned.push(curr);
         }
-      }
-      this.segments = cleaned;
+        this.segments = cleaned;
 
-      if (mergedMap.size > 0 && this.app?.script?.steps?.length) {
-        this.app.script.steps.forEach((step) => {
-          if (step.type === 'segment' && step.loopId && mergedMap.has(step.loopId)) {
-            const target = mergedMap.get(step.loopId);
-            step.loopId = target.id;
-            step.loopName = target.name;
+        if (mergedMap.size > 0) {
+          if (this.app?.script?.steps?.length) {
+            this.app.script.steps.forEach((step) => {
+              if (step.type === 'segment' && step.loopId && mergedMap.has(step.loopId)) {
+                const target = mergedMap.get(step.loopId);
+                step.loopId = target.id;
+                step.loopName = target.name;
+              }
+            });
           }
-        });
+          if (this.app?.video?.soloSegmentId && mergedMap.has(this.app.video.soloSegmentId)) {
+            this.app.video.soloSegmentId = mergedMap.get(this.app.video.soloSegmentId).id;
+          }
+        }
       }
 
       const currentTime = this.app?.video?.currentVideo
         ? this.app.video.currentVideo.currentTime
         : 0;
-      const found = this.segments.findIndex((s) => s.contains(currentTime));
-      if (found !== -1) {
-        this.currentIndex = found;
+      const trackedId = prevActiveId && mergedMap.has(prevActiveId)
+        ? mergedMap.get(prevActiveId).id
+        : prevActiveId;
+
+      const byTracked = trackedId ? this.segments.findIndex((s) => s.id === trackedId) : -1;
+      const byTime = this.segments.findIndex((s) => s.contains(currentTime));
+      if (byTracked !== -1) {
+        this.currentIndex = byTracked;
+      } else if (byTime !== -1) {
+        this.currentIndex = byTime;
         if (this.app?.video) this.app.video.currentPlayCount = 0;
       } else if (this.currentIndex >= this.segments.length) {
         this.currentIndex = this.segments.length - 1;
@@ -398,57 +418,51 @@ class SegmentManager {
   }
 
   clearAll() {
-    this.segments = [];
-    this.currentIndex = -1;
-    this._autoNameCounter = 1;
-    if (this.app?.video) this.app.video.isLoopPaused = true;
-    if (this.app?.timeline) this.app.timeline.update();
-    this._emit('clear', {});
-  }
+      this.segments = [];
+      this.currentIndex = -1;
+      this._autoNameCounter = 1;
+      if (this.app?.video) {
+        this.app.video.clearSoloSegment({ silent: true });
+        this.app.video.isLoopPaused = true;
+      }
+      if (this.app?.timeline) this.app.timeline.update();
+      this._emit('clear', {});
+    }
 
   jumpToNext() {
-    if (this.segments.length > 0) {
-      this.currentIndex = (this.currentIndex + 1) % this.segments.length;
-      const seg = this.segments[this.currentIndex];
-      const video = this.app?.video?.currentVideo;
-      if (video && seg) {
-        video.currentTime = seg.times[0];
-        if (seg.playbackRate) {
-          try { video.playbackRate = seg.playbackRate; } catch (_) {}
+      if (this.segments.length > 0) {
+        const nextIdx = (this.currentIndex + 1) % this.segments.length;
+        const seg = this.selectSegment(nextIdx, { seek: true, play: false });
+        if (this.app?.timeline) {
+          this.app.timeline.show(Boolean(this.app.options?.embedded));
         }
+        return seg;
       }
-      if (this.app?.video) this.app.video.currentPlayCount = 0;
-      if (this.app?.timeline) {
-        this.app.timeline.update();
-        this.app.timeline.show(Boolean(this.app.options?.embedded));
-      }
-      this._emit('select', { segment: seg, index: this.currentIndex });
-      if (this.app && typeof this.app._emitCueForSegment === 'function') {
-        this.app._emitCueForSegment(seg, { source: 'jump' });
-      }
+      return null;
     }
-  }
-
   toJSON() {
     return this.segments.map(s => s.toJSON());
   }
 
   loadJSON(arr = []) {
-    this.segments = [];
-    this._autoNameCounter = 1;
-    if (Array.isArray(arr)) {
-      arr.forEach((item, idx) => {
-        const seg = VideoSegment.fromJSON(item, idx);
-        if (seg) this.segments.push(seg);
-      });
+      this.segments = [];
+      this._autoNameCounter = 1;
+      if (this.app?.video) {
+        this.app.video.clearSoloSegment({ silent: true });
+      }
+      if (Array.isArray(arr)) {
+        arr.forEach((item, idx) => {
+          const seg = VideoSegment.fromJSON(item, idx);
+          if (seg) this.segments.push(seg);
+        });
+      }
+      this.cleanupSegments();
+      this._autoNameCounter = this.segments.length + 1;
+      this.currentIndex = this.segments.length > 0 ? 0 : -1;
+      if (this.app?.timeline) this.app.timeline.update();
+      this._emit('load', {});
+      return this.segments;
     }
-    if (this.mergeOverlapping) this.cleanupSegments();
-    this._autoNameCounter = this.segments.length + 1;
-    this.currentIndex = this.segments.length > 0 ? 0 : -1;
-    if (this.app?.timeline) this.app.timeline.update();
-    this._emit('load', {});
-    return this.segments;
-  }
 }
 
 globalThis.SegmentManager = SegmentManager;

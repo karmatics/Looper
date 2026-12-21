@@ -232,18 +232,28 @@ class VideoAdapter {
       if (this.isNative) return Boolean(this.source.seeking);
       return false;
     }
+
+  get ended() {
+      if (this.isNative) return Boolean(this.source.ended);
+      return false;
+    }
 }
 
 class VideoController {
-  constructor(app) {
-    this.app = app;
-    this.currentVideo = null;
-    this.currentAdapter = null;
-    this.isLoopPaused = true;
-    this.currentPlayCount = 0;
-    this._lastCueSegmentId = null;
-  }
 
+  constructor(app) {
+      this.app = app;
+      this.currentVideo = null;
+      this.currentAdapter = null;
+      this.isLoopPaused = true;
+      this.currentPlayCount = 0;
+      this.soloSegmentId = null;
+      this._lastCueSegmentId = null;
+      this._seekInFlight = false;
+      this._seekTarget = null;
+      this._seekGuardUntil = 0;
+      this._seekedCleanup = null;
+    }
   init(videoElement = null) {
     if (videoElement) {
       this.setCurrentVideo(videoElement);
@@ -303,6 +313,7 @@ class VideoController {
       }
 
       const currentTime = this.currentVideo.currentTime;
+      const isEnded = Boolean(this.currentVideo.ended);
 
       // 1. If a custom LoopScriptEngine sequence is running, let it drive playback
       if (this.app?.script && this.app.script.isRunning) {
@@ -313,7 +324,48 @@ class VideoController {
 
       const segments = this.app?.segments?.segments || [];
 
-      // Notify accompanying HTML cue when playhead enters a named loop (even if loop-pause is ON)
+      // Respect in-flight seeks so stale currentTime frames never skip or scramble order
+      if (this._seekInFlight) {
+        const landed = this._seekTarget != null && Math.abs(currentTime - this._seekTarget) < 0.08;
+        if (landed) {
+          this._clearSeekGuard();
+        } else if (Date.now() < this._seekGuardUntil) {
+          if (typeof callback === 'function') callback();
+          return;
+        } else {
+          this._clearSeekGuard();
+        }
+      }
+
+      // 2. Solo-loop mode: stay strictly locked onto this single clip
+      if (!this.isLoopPaused && this.soloSegmentId) {
+        const soloIdx = segments.findIndex(s => s.id === this.soloSegmentId);
+        if (soloIdx === -1) {
+          this.clearSoloSegment();
+        } else {
+          const soloSeg = segments[soloIdx];
+          if (this.app.segments.currentIndex !== soloIdx) {
+            this.app.segments.currentIndex = soloIdx;
+            if (this.app?.timeline) this.app.timeline.update();
+          }
+          if (this._lastCueSegmentId !== soloSeg.id) {
+            this._lastCueSegmentId = soloSeg.id;
+            if (this.app && typeof this.app._emitCueForSegment === 'function') {
+              this.app._emitCueForSegment(soloSeg, { source: 'solo' });
+            }
+          }
+          if (currentTime >= soloSeg.times[1] - 0.015 || isEnded || currentTime < soloSeg.times[0] - 0.05) {
+            this.seekTo(soloSeg.times[0]);
+            if (this.currentVideo.paused && isEnded) {
+              try { this.currentVideo.play(); } catch (_) {}
+            }
+          }
+          if (typeof callback === 'function') callback();
+          return;
+        }
+      }
+
+      // 3. Accompanying HTML cue tracking (even when loop-pause is ON)
       const activeIndex = segments.findIndex((s) => s.contains(currentTime));
       const activeSeg = activeIndex !== -1 ? segments[activeIndex] : null;
       if (activeSeg && activeSeg.id !== this._lastCueSegmentId) {
@@ -333,29 +385,25 @@ class VideoController {
         return;
       }
 
-      if (this._loopSeekGuardUntil && Date.now() < this._loopSeekGuardUntil) {
-        if (this._loopSeekTarget != null && Math.abs(currentTime - this._loopSeekTarget) > 0.3) {
-          if (typeof callback === 'function') callback();
-          return;
-        }
-        this._loopSeekGuardUntil = 0;
+      // 4. Multi-segment ordered loop playback
+      let currentIndex = this.app.segments.currentIndex;
+      if (currentIndex < 0 || currentIndex >= segments.length) {
+        currentIndex = activeIndex !== -1 ? activeIndex : 0;
+        this.app.segments.currentIndex = currentIndex;
       }
 
-      if (activeIndex !== -1 && activeIndex !== this.app.segments.currentIndex) {
+      if (activeIndex !== -1 && activeIndex !== currentIndex) {
         this.app.segments.currentIndex = activeIndex;
         this.currentPlayCount = 0;
         if (activeSeg?.playbackRate) {
           try { this.currentVideo.playbackRate = activeSeg.playbackRate; } catch (_) {}
         }
         if (this.app?.timeline) this.app.timeline.update();
+        if (this.app && typeof this.app._notifyStateChange === 'function') {
+          this.app._notifyStateChange('activeChange', { segment: activeSeg, index: activeIndex });
+        }
         if (typeof callback === 'function') callback();
         return;
-      }
-
-      let currentIndex = this.app.segments.currentIndex;
-      if (currentIndex < 0 || currentIndex >= segments.length) {
-        currentIndex = 0;
-        this.app.segments.currentIndex = 0;
       }
 
       const currentSegment = segments[currentIndex];
@@ -364,20 +412,22 @@ class VideoController {
         return;
       }
 
-      if (currentTime >= currentSegment.times[1]) {
+      if (currentTime >= currentSegment.times[1] - 0.015 || isEnded) {
         if (this.currentPlayCount < currentSegment.repeatCount - 1) {
           this.currentPlayCount++;
-          this._loopSeekTarget = currentSegment.times[0];
-          this._loopSeekGuardUntil = Date.now() + 200;
-          this.currentVideo.currentTime = currentSegment.times[0];
+          this.seekTo(currentSegment.times[0]);
+          if (this.currentVideo.paused && isEnded) {
+            try { this.currentVideo.play(); } catch (_) {}
+          }
         } else {
           this.currentPlayCount = 0;
           const nextIndex = (currentIndex + 1) % segments.length;
           this.app.segments.currentIndex = nextIndex;
           const nextSeg = segments[nextIndex];
-          this._loopSeekTarget = nextSeg.times[0];
-          this._loopSeekGuardUntil = Date.now() + 200;
-          this.currentVideo.currentTime = nextSeg.times[0];
+          this.seekTo(nextSeg.times[0]);
+          if (this.currentVideo.paused && isEnded) {
+            try { this.currentVideo.play(); } catch (_) {}
+          }
           if (nextSeg?.playbackRate) {
             try { this.currentVideo.playbackRate = nextSeg.playbackRate; } catch (_) {}
           }
@@ -386,36 +436,52 @@ class VideoController {
             this.app._emitCueForSegment(nextSeg, { source: 'loop-advance' });
           }
           if (this.app?.timeline) this.app.timeline.update();
+          if (this.app && typeof this.app._notifyStateChange === 'function') {
+            this.app._notifyStateChange('activeChange', { segment: nextSeg, index: nextIndex });
+          }
         }
-      } else if (currentTime < currentSegment.times[0] && activeIndex === -1) {
+      } else if (currentTime < currentSegment.times[0] - 0.05 && activeIndex === -1) {
         const nextSegmentIndex = segments.findIndex((s) => s.times[0] > currentTime);
-
-        if (nextSegmentIndex !== -1) {
-          this.app.segments.currentIndex = nextSegmentIndex;
-          this._loopSeekTarget = segments[nextSegmentIndex].times[0];
-          this._loopSeekGuardUntil = Date.now() + 200;
-          this.currentVideo.currentTime = segments[nextSegmentIndex].times[0];
-        } else if (segments.length > 0) {
-          this.app.segments.currentIndex = 0;
-          this._loopSeekTarget = segments[0].times[0];
-          this._loopSeekGuardUntil = Date.now() + 200;
-          this.currentVideo.currentTime = segments[0].times[0];
+        const targetIndex = nextSegmentIndex !== -1 ? nextSegmentIndex : 0;
+        const targetSeg = segments[targetIndex];
+        this.app.segments.currentIndex = targetIndex;
+        this.currentPlayCount = 0;
+        this.seekTo(targetSeg.times[0]);
+        if (targetSeg?.playbackRate) {
+          try { this.currentVideo.playbackRate = targetSeg.playbackRate; } catch (_) {}
+        }
+        this._lastCueSegmentId = targetSeg.id;
+        if (this.app && typeof this.app._emitCueForSegment === 'function') {
+          this.app._emitCueForSegment(targetSeg, { source: 'loop-advance' });
+        }
+        if (this.app?.timeline) this.app.timeline.update();
+        if (this.app && typeof this.app._notifyStateChange === 'function') {
+          this.app._notifyStateChange('activeChange', { segment: targetSeg, index: targetIndex });
         }
       }
 
       if (typeof callback === 'function') callback();
     }
-  toggleLoopPause() {
-    this.isLoopPaused = !this.isLoopPaused;
-    this.getVideo((videoAdapter) => {
-      if (!this.isLoopPaused && videoAdapter && videoAdapter.paused) {
-        videoAdapter.play();
-      }
-    });
-    if (this.app?.timeline) this.app.timeline.update();
-    if (this.app?.dumpState) this.app.dumpState('Toggle Loop Pause');
-  }
 
+  toggleLoopPause() {
+      this.isLoopPaused = !this.isLoopPaused;
+      if (this.isLoopPaused) {
+        this.soloSegmentId = null;
+      }
+      this.getVideo((videoAdapter) => {
+        if (!this.isLoopPaused && videoAdapter && videoAdapter.paused) {
+          videoAdapter.play();
+        }
+      });
+      if (this.app?.timeline) this.app.timeline.update();
+      if (this.app && typeof this.app._notifyStateChange === 'function') {
+        this.app._notifyStateChange('loopToggle', {
+          isLoopPaused: this.isLoopPaused,
+          soloSegmentId: this.soloSegmentId
+        });
+      }
+      if (this.app?.dumpState) this.app.dumpState('Toggle Loop Pause');
+    }
   getVideo(callback) {
     const isVisible = (v) => {
       if (!v) return false;
@@ -463,12 +529,121 @@ class VideoController {
   }
 
   destroy() {
-    if (this.currentAdapter) {
-      this.currentAdapter.destroy();
-      this.currentAdapter = null;
+      this._clearSeekGuard();
+      this.soloSegmentId = null;
+      if (this.currentAdapter) {
+        this.currentAdapter.destroy();
+        this.currentAdapter = null;
+      }
+      this.currentVideo = null;
     }
-    this.currentVideo = null;
-  }
+  _clearSeekGuard() {
+      this._seekInFlight = false;
+      this._seekTarget = null;
+      this._seekGuardUntil = 0;
+      if (this._seekedCleanup) {
+        try { this._seekedCleanup(); } catch (_) {}
+        this._seekedCleanup = null;
+      }
+    }
+
+  seekTo(time, opts = {}) {
+      if (!this.currentVideo) return;
+      const dur = Number.isFinite(this.currentVideo.duration) && this.currentVideo.duration > 0
+        ? this.currentVideo.duration
+        : Infinity;
+      const target = Math.max(0, Math.min(dur, Number(time) || 0));
+      this._clearSeekGuard();
+
+      const alreadyThere = Math.abs((this.currentVideo.currentTime || 0) - target) < 0.04;
+      this._seekTarget = target;
+
+      if (!alreadyThere) {
+        this._seekInFlight = true;
+        this._seekGuardUntil = Date.now() + (opts.guardMs || 1500);
+        const realEl = this.currentVideo._realElement || null;
+        if (realEl && typeof realEl.addEventListener === 'function' && this.currentVideo.isNative) {
+          const onSeeked = () => {
+            this._seekInFlight = false;
+            this._seekGuardUntil = 0;
+            if (this._seekedCleanup) {
+              const fn = this._seekedCleanup;
+              this._seekedCleanup = null;
+              fn();
+            }
+          };
+          realEl.addEventListener('seeked', onSeeked, { once: true });
+          this._seekedCleanup = () => {
+            try { realEl.removeEventListener('seeked', onSeeked); } catch (_) {}
+          };
+        }
+      }
+
+      this.currentVideo.currentTime = target;
+    }
+
+  setSoloSegment(segId, opts = {}) {
+      const seg = segId ? this.app?.segments?.getById(segId) : null;
+      if (!seg) {
+        return this.clearSoloSegment(opts);
+      }
+      if (this.app?.script?.isRunning) {
+        this.app.script.stop({ pauseVideo: false });
+      }
+      this.soloSegmentId = seg.id;
+      this.isLoopPaused = false;
+      this.currentPlayCount = 0;
+
+      const idx = this.app.segments.segments.indexOf(seg);
+      if (idx >= 0) this.app.segments.currentIndex = idx;
+
+      if (this.currentVideo && opts.seek !== false) {
+        const curT = this.currentVideo.currentTime || 0;
+        const alreadyInside = seg.contains(curT) && curT < seg.times[1] - 0.15;
+        if (!alreadyInside || opts.forceSeek) {
+          this.seekTo(seg.times[0]);
+        }
+        if (seg.playbackRate) {
+          try { this.currentVideo.playbackRate = seg.playbackRate; } catch (_) {}
+        }
+        if (opts.play !== false && this.currentVideo.paused) {
+          try { this.currentVideo.play(); } catch (_) {}
+        }
+      }
+
+      this._lastCueSegmentId = seg.id;
+      if (this.app?.timeline) this.app.timeline.update();
+      if (this.app && typeof this.app._emitCueForSegment === 'function') {
+        this.app._emitCueForSegment(seg, { source: 'solo' });
+      }
+      if (this.app && typeof this.app._notifyStateChange === 'function') {
+        this.app._notifyStateChange('soloChange', { soloSegmentId: this.soloSegmentId, segment: seg });
+      }
+      return seg;
+    }
+
+  clearSoloSegment(opts = {}) {
+      if (!this.soloSegmentId && !opts.forceEmit) return false;
+      const prevId = this.soloSegmentId;
+      this.soloSegmentId = null;
+      if (opts.pauseLoop) {
+        this.isLoopPaused = true;
+      }
+      if (this.app?.timeline) this.app.timeline.update();
+      if (!opts.silent && this.app && typeof this.app._notifyStateChange === 'function') {
+        this.app._notifyStateChange('soloChange', { soloSegmentId: null, previousSoloId: prevId });
+      }
+      return true;
+    }
+
+  toggleSoloSegment(segId, opts = {}) {
+      if (!segId) return this.clearSoloSegment(opts);
+      if (this.soloSegmentId === segId) {
+        this.clearSoloSegment(opts);
+        return null;
+      }
+      return this.setSoloSegment(segId, opts);
+    }
 }
 
 globalThis.VideoAdapter = VideoAdapter;

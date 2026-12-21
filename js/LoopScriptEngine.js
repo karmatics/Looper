@@ -413,20 +413,22 @@ class LoopScriptEngine {
   }
 
   play(startIndex = 0) {
-    if (!this.steps.length) return false;
-    this._clearGapTimers();
-    this.isRunning = true;
-    this.isPaused = false;
-    this.isWaitingGap = false;
-    this.hideVideoActive = false;
-    this._pendingStartOffset = 0;
-    this._instantChainCount = 0;
-    this.visualState = LoopScriptEngine.getDefaultVisualState();
-    this._emit('visualState', { info: null });
-    if (this.app?.video) this.app.video.isLoopPaused = false;
-    return this.jumpToStep(Math.max(0, Math.min(this.steps.length - 1, startIndex)));
-  }
-
+      if (!this.steps.length) return false;
+      this._clearGapTimers();
+      if (this.app?.video) {
+        this.app.video.clearSoloSegment({ silent: true });
+        this.app.video.isLoopPaused = false;
+      }
+      this.isRunning = true;
+      this.isPaused = false;
+      this.isWaitingGap = false;
+      this.hideVideoActive = false;
+      this._pendingStartOffset = 0;
+      this._instantChainCount = 0;
+      this.visualState = LoopScriptEngine.getDefaultVisualState();
+      this._emit('visualState', { info: null });
+      return this.jumpToStep(Math.max(0, Math.min(this.steps.length - 1, startIndex)));
+    }
   pause() {
     if (!this.isRunning) return;
     this.isPaused = true;
@@ -641,14 +643,13 @@ class LoopScriptEngine {
       const video = this.app?.video?.currentVideo;
       if (video?.seeking) return false;
 
+      const isEnded = Boolean(video?.ended);
       const { step, segment, totalRepeats } = info;
       const target = this._seekTargetTime;
 
       if (this._seekInFlight) {
-        const landedInSegment =
-          currentTime >= Math.max(0, segment.times[0] - 0.35) &&
-          currentTime < segment.times[1] - 0.03;
-        if (landedInSegment) {
+        const landedAtTarget = target != null && Math.abs(currentTime - target) < 0.08;
+        if (landedAtTarget) {
           this._clearSeekGuard();
         } else if (Date.now() < this._seekGuardUntil) {
           return false;
@@ -662,12 +663,12 @@ class LoopScriptEngine {
         }
       }
 
-      if (currentTime >= segment.times[1] - 0.015) {
+      if (currentTime >= segment.times[1] - 0.015 || isEnded) {
         if (this.currentRepeatIndex + 1 < totalRepeats) {
           this.currentRepeatIndex++;
           if (video) {
             this._seekVideo(video, segment.times[0]);
-            if (!this.isPaused && video.paused) {
+            if (!this.isPaused && (video.paused || isEnded)) {
               try { video.play(); } catch (_) {}
             }
           }
