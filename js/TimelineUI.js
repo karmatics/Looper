@@ -412,7 +412,6 @@ class TimelineUI {
         closeBtn
       ]);
 
-      // Sync status pill (shows Script position / Playhead live status & jumps to Script card on click)
       const syncRow = makeElement('div', {
         className: 'lp-seg-popover-sync',
         title: 'Click to highlight this segment in the Script queue',
@@ -423,6 +422,10 @@ class TimelineUI {
           }
         }
       }, '');
+
+      const progBar = makeElement('div', { className: 'lp-seg-popover-prog' }, [
+        makeElement('div', { className: 'lp-seg-popover-prog-fill' })
+      ]);
 
       const timeLabel = makeElement('span', {
         className: 'lp-seg-popover-time',
@@ -576,7 +579,7 @@ class TimelineUI {
         style: { fontSize: '10px', color: '#64748b', lineHeight: '1.2' }
       }, 'Tip: Hover edge + wheel (Shift=1f, Ctrl=1s)');
 
-      pop.append(topRow, syncRow, metaRow, actRow, htmlWrap, hint);
+      pop.append(topRow, syncRow, progBar, metaRow, actRow, htmlWrap, hint);
       document.body.appendChild(pop);
       this._popoverEl = pop;
       this._refreshPopoverLiveFields(seg);
@@ -1228,6 +1231,20 @@ class TimelineUI {
 
       this._showSegmentPopover(seg, { pin: pin || this._popoverPinned, highlight });
       return true;
+    }
+
+  updatePopoverProgress(segId, ratio = 0, mode = 'video') {
+      if (!this._popoverEl) return;
+      const fill = this._popoverEl.querySelector('.lp-seg-popover-prog-fill');
+      if (!fill) return;
+      if (!segId || this._popoverSegId !== segId) {
+        fill.style.width = '0%';
+        fill.classList.remove('script-mode');
+        return;
+      }
+      const pct = Math.max(0, Math.min(100, Number(ratio) * 100));
+      fill.style.width = `${pct.toFixed(1)}%`;
+      fill.classList.toggle('script-mode', mode === 'script');
     }
 }
 
